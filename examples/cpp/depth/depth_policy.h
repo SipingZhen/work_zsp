@@ -7,6 +7,7 @@
 #include <condition_variable>
 #include <exception>
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -32,6 +33,7 @@ struct Observation {
     std::array<double, 3> angular_velocity;
     std::array<float, 3> command;
     DepthImage depth;
+    double elapsed = 0;
 };
 
 std::array<float, 3> projected_gravity(const std::array<double, 4>& quaternion);
@@ -69,33 +71,50 @@ private:
     std::array<std::array<float, 3>, 4> velocities_{};
 };
 
+enum class PolicyKind { depth, legs };
+class LowerBodyPolicy;
+
 class PolicyRunner {
 public:
-    PolicyRunner(const std::filesystem::path& model, int threads, int inference_frames);
+    PolicyRunner(const std::filesystem::path& depth_model, const std::filesystem::path& leg_model,
+                 const std::filesystem::path& leg_config, int threads, int inference_frames);
     ~PolicyRunner();
 
     const DepthPolicy& policy() const { return policy_; }
+    PolicyKind active() const { return active_; }
     int inference_frames() const { return inference_frames_; }
+    const Joints& stand_positions() const;
+    const Joints& stiffness() const;
+    const Joints& damping() const;
+    std::array<float, 3> command(double forward, double yaw) const;
+    int decimation() const;
+    void select(PolicyKind kind);
     void reset();
     Joints run(const Observation& input);
     void submit(const Observation& input);
     std::optional<Joints> poll();
 
 private:
+    Joints step(PolicyKind kind, const Observation& input, bool reset);
     void worker_loop();
 
     struct Request {
         Observation input;
+        PolicyKind kind;
+        std::size_t generation;
         bool reset;
     };
 
     DepthPolicy policy_;
+    std::unique_ptr<LowerBodyPolicy> legs_;
+    PolicyKind active_ = PolicyKind::depth;
     int inference_frames_;
     std::mutex mutex_;
     std::condition_variable wake_;
     std::optional<Request> request_;
     std::optional<Joints> result_;
     std::exception_ptr error_;
+    std::size_t generation_ = 0;
     bool pending_ = false;
     bool reset_next_ = true;
     bool stopping_ = false;

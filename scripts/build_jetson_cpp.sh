@@ -32,7 +32,7 @@ cmake -S "$project" -B "$build" -G Ninja \
     -DCMAKE_CXX_COMPILER="$env_dir/bin/aarch64-conda-linux-gnu-g++" \
     -DCMAKE_CXX_FLAGS="-I$env_dir/include" \
     -DCMAKE_EXE_LINKER_FLAGS=-Wl,--allow-shlib-undefined \
-    -DCMAKE_PREFIX_PATH="$env_dir;/usr/local" \
+    -DCMAKE_PREFIX_PATH="$env_dir;$native/miniforge;/usr/local" \
     -DCMAKE_BUILD_RPATH="$native/sdk/lib;$env_dir/lib;$deps/lib;/usr/local/lib" \
     -DBUILD_CPP_EXAMPLES=OFF -DBUILD_PYTHON_BINDINGS=OFF -DBUILD_CPP_DEPTH=ON \
     -DN2_DDS_ROOT="$native/sdk" -DN2_SDK_LIBRARY="$native/build-n2/n2-sdk-selected.o" \

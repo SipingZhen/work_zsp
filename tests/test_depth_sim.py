@@ -14,9 +14,10 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples/py"))
 from depth_policy import DepthPolicy
+from lower_body_policy import LEG_JOINTS, LowerBodyPolicy
 from realsense_depth import RealSenseDepth
 from sim2sim import (
-    ATTENTION_POLICY_PATH, DEFAULT_BASE_HEIGHT, DEFAULT_XML, POLICY_PATH,
+    ATTENTION_POLICY_PATH, DEFAULT_BASE_HEIGHT, DEFAULT_XML, LOWER_BODY_CONFIG, LOWER_BODY_POLICY_PATH, POLICY_PATH,
     MujocoDepth, MujocoRobot, draw_depth_points, load_model,
 )
 from sim_remote import EVENT, LinuxJoystick, button_binding
@@ -130,7 +131,8 @@ class DepthSimulationTests(unittest.TestCase):
 
     def test_gamepad_events_drive_the_deployment_controller(self):
         policy = DepthPolicy(POLICY_PATH)
-        robot = MujocoRobot(load_model(DEFAULT_XML, "flat", 0.1), policy, DEFAULT_BASE_HEIGHT)
+        legs = LowerBodyPolicy(LOWER_BODY_POLICY_PATH, LOWER_BODY_CONFIG)
+        robot = MujocoRobot(load_model(DEFAULT_XML, "flat", 0.1), policy, DEFAULT_BASE_HEIGHT, legs)
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "joystick"
             os.mkfifo(path)
@@ -174,13 +176,37 @@ class DepthSimulationTests(unittest.TestCase):
                 self.assertGreater(robot.data.qpos[0], 0.1)
                 self.assertGreater(robot.data.qpos[2], 0.45)
                 self.assertTrue(np.isfinite(policy.velocity).all())
+
+                button(2, 0)
+                button(3, 1)
+                with patch.object(robot.camera, "latest_frame", return_value=None):
+                    robot.step(joystick.poll())
+                    self.assertIs(robot.controller.active_policy, legs)
+                    self.assertEqual(robot.controller.mode, WorkMode.USERWALK)
+                    self.assertEqual(robot.controller.decimation, 5)
+                    np.testing.assert_array_equal(legs.history[:-1], 0)
+                    arms = np.setdiff1d(np.arange(18), LEG_JOINTS)
+                    np.testing.assert_array_equal(robot.controller.walk_target[arms], legs.stand_pos[arms])
+                    button(3, 0)
+                    button(2, 1)
+                    robot.step(joystick.poll())
+                    self.assertIs(robot.controller.active_policy, legs)
+                    button(2, 0)
+                    robot.step(joystick.poll())
+                button(2, 1)
+                robot.step(joystick.poll())
+                self.assertIs(robot.controller.active_policy, policy)
+                self.assertEqual(robot.controller.decimation, 10)
+                np.testing.assert_array_equal(legs.history, 0)
+
                 button(11, 1)
                 robot.step(joystick.poll())
                 self.assertEqual(robot.controller.mode, WorkMode.STAND)
 
     def test_fall_protection_disables_control_and_requires_a_fresh_press(self):
         policy = DepthPolicy(POLICY_PATH)
-        robot = MujocoRobot(load_model(DEFAULT_XML, "flat", 0.1), policy, DEFAULT_BASE_HEIGHT)
+        legs = LowerBodyPolicy(LOWER_BODY_POLICY_PATH, LOWER_BODY_CONFIG)
+        robot = MujocoRobot(load_model(DEFAULT_XML, "flat", 0.1), policy, DEFAULT_BASE_HEIGHT, legs)
         remote = SimpleNamespace(button=np.zeros(14, dtype=bool), axes=np.zeros(2))
 
         def set_tilt(degrees):
@@ -213,7 +239,10 @@ class DepthSimulationTests(unittest.TestCase):
         robot.step(remote)
         self.assertEqual(robot.controller.mode, WorkMode.DEFAULT)
         remote.button[9] = False
+        remote.button[11] = True
         robot.step(remote)
+        self.assertEqual(robot.controller.mode, WorkMode.DEFAULT)
+        remote.button[11] = False
         remote.button[9] = True
         robot.step(remote)
         self.assertEqual(robot.controller.mode, WorkMode.LIE)
@@ -222,6 +251,13 @@ class DepthSimulationTests(unittest.TestCase):
         robot.controller.on_status(robot.status)
         robot.controller.process()
         self.assertEqual(robot.controller.mode, WorkMode.DEFAULT)
+
+        robot.controller.set_mode(WorkMode.USERWALK, policy.stand_pos, robot.data.time, legs)
+        set_tilt(50)
+        robot.data.qvel[robot.qvel] = 0.5
+        robot.step(remote)
+        self.assertEqual(robot.controller.mode, WorkMode.DEFAULT)
+        np.testing.assert_allclose(robot.data.ctrl[robot.actuators], -0.05)
 
     def test_joystick_override_and_disconnect(self):
         with tempfile.TemporaryDirectory() as temp:

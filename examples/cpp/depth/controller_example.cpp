@@ -81,11 +81,10 @@ void print_target(int sample, const Joints& target) {
     std::cout << '\n';
 }
 
-void check_policy(PolicyRunner& runner) {
-    std::cout << "ONNX Runtime " << OrtGetApiBase()->GetVersionString() << '\n';
-    std::cout << "RealSense devices: " << rs2::context{}.query_devices().size() << '\n';
-    runner.reset();
-    const auto sample_period = runner.policy().decimation() * motor_period;
+void check_policy(PolicyRunner& runner, PolicyKind kind) {
+    runner.select(kind);
+    std::cout << "Checking " << (kind == PolicyKind::depth ? "n2_depth.onnx" : "policy_user.onnx") << '\n';
+    const auto sample_period = runner.decimation() * motor_period;
     const auto budget = runner.inference_frames() * motor_period;
     std::array<double, 100> times{};
     auto next = Clock::now();
@@ -94,10 +93,11 @@ void check_policy(PolicyRunner& runner) {
             return;
         }
         Observation sample{};
-        sample.positions = runner.policy().stand_positions();
+        sample.positions = runner.stand_positions();
         sample.orientation = {0.03, -0.05, 0.1, 1.0};
         sample.angular_velocity = {0.1, 0.02, -0.11};
-        sample.command = runner.policy().command(0.25, 0.1);
+        sample.command = runner.command(0.25, 0.1);
+        sample.elapsed = i * std::chrono::duration<double>(sample_period).count();
         for (std::size_t j = 0; j < joint_count; ++j) {
             sample.positions[j] += 0.001f * (static_cast<int>(j % 3) - 1) * static_cast<float>(1 + i % 10);
             sample.velocities[j] = 0.01f * static_cast<float>(j);
@@ -171,10 +171,16 @@ int main(int argc, char** argv) {
         }
         std::signal(SIGINT, on_signal);
         std::signal(SIGTERM, on_signal);
-        PolicyRunner runner(options.model, options.threads, options.inference_frames);
+        PolicyRunner runner(options.model, project / "policy/policy_user.onnx", project / "config/ning_user.yaml",
+                            options.threads, options.inference_frames);
         if (options.check) {
             check_dds();
-            check_policy(runner);
+            std::cout << "ONNX Runtime " << OrtGetApiBase()->GetVersionString() << '\n';
+            std::cout << "RealSense devices: " << rs2::context{}.query_devices().size() << '\n';
+            check_policy(runner, PolicyKind::depth);
+            if (!interrupted) {
+                check_policy(runner, PolicyKind::legs);
+            }
             return interrupted ? 130 : 0;
         }
 
@@ -182,13 +188,18 @@ int main(int argc, char** argv) {
         if (::setenv("CYCLONEDDS_URI", dds_config.c_str(), 0) != 0) {
             throw std::runtime_error("Unable to set CYCLONEDDS_URI");
         }
-        RealSenseDepth camera(runner.policy().camera(), options.camera_fps);
+        std::unique_ptr<RealSenseDepth> camera;
+        try {
+            camera = std::make_unique<RealSenseDepth>(runner.policy().camera(), options.camera_fps);
+        } catch (const std::exception& error) {
+            std::cerr << "Depth policy unavailable: " << error.what() << '\n';
+        }
         auto& sdk = *noetix::LowController::Instance();
         std::cout << "Waiting for the N2 DDS peer" << std::endl;
         if (!sdk.init()) {
             throw std::runtime_error("LowController initialization failed");
         }
-        UserController controller(sdk, runner, camera);
+        UserController controller(sdk, runner, camera.get());
         auto deadline = Clock::now();
         while (!interrupted) {
             controller.process();

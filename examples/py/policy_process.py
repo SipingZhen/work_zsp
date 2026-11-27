@@ -5,6 +5,7 @@ import signal
 import numpy as np
 
 from depth_policy import DepthPolicy
+from lower_body_policy import LowerBodyPolicy
 
 
 def add_inference_argument(parser):
@@ -12,13 +13,14 @@ def add_inference_argument(parser):
                         help="1: synchronous; 2–5: worker process, wait that many 2 ms ticks")
 
 
-def run_policy(connection, path):
+def run_policy(connection, policy_type, args):
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     with connection:
-        policy = DepthPolicy(path)
-        depth_shape = policy.config["inputs"]["depth_m"][-2:]
+        policy = policy_type(*args)
+        auxiliary = (np.ones(policy.config["inputs"]["depth_m"][-2:], dtype=np.float32)
+                     if policy_type is DepthPolicy else 0.0)
         policy.step(policy.stand_pos, np.zeros_like(policy.stand_pos), [0, 0, 0, 1],
-                    np.zeros(3), np.zeros(3), np.ones(depth_shape, dtype=np.float32))
+                    np.zeros(3), np.zeros(3), auxiliary)
         connection.send((policy.config, policy.stand_pos, policy.kp, policy.kd, policy.command_ranges))
         while True:
             try:
@@ -57,6 +59,8 @@ class ProcessPolicy:
 
     def submit(self, *inputs):
         if self.pending:
+            if self.reset_next:
+                return False  # A switched-out request is still finishing.
             raise ValueError("Policy inference did not finish within one policy period")
         try:
             # One small request can be in flight at a time. send() serializes the sensor snapshot.
@@ -65,6 +69,7 @@ class ProcessPolicy:
             raise ValueError("Policy worker disconnected") from error
         self.reset_next = False
         self.pending = True
+        return True
 
     def poll(self):
         if not self.pending:
@@ -84,16 +89,24 @@ class ProcessPolicy:
         return target
 
 
-@contextmanager
 def open_depth_policy(path, inference_frames):
+    return open_policy(DepthPolicy, (path,), inference_frames)
+
+
+def open_lower_body_policy(path, config, inference_frames):
+    return open_policy(LowerBodyPolicy, (path, config), inference_frames)
+
+
+@contextmanager
+def open_policy(policy_type, args, inference_frames):
     if inference_frames == 1:
-        yield DepthPolicy(path)
+        yield policy_type(*args)
         return
 
     context = mp.get_context("spawn")
     connection, worker_connection = context.Pipe()
     with connection, worker_connection:
-        worker = context.Process(target=run_policy, args=(worker_connection, path), daemon=True)
+        worker = context.Process(target=run_policy, args=(worker_connection, policy_type, args), daemon=True)
         worker.start()
         worker_connection.close()
         try:

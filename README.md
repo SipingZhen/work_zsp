@@ -36,7 +36,7 @@ The C++ deployment target is `n2_depth_deploy`. For the Xavier NX native build a
 Use the same Python environment to install the depth policy dependencies and build the Python binding with GCC 11.
 
 ```bash
-python -m pip install numpy onnxruntime pyrealsense2
+python -m pip install numpy onnxruntime pyrealsense2 PyYAML
 CC=gcc-11 CXX=g++-11 cmake -S . -B build -DBUILD_CPP_EXAMPLES=OFF \
   -DPYBIND11_FINDPYTHON=ON -DPython_EXECUTABLE="$(command -v python)"
 cmake --build build --target lowcontrol_py -j
@@ -49,7 +49,7 @@ The example loads `policy/n2_depth.onnx` and uses the network interface and peer
 
 The policy expects the physical camera to match the mounting pose in the ONNX metadata. The example samples the latest frame at each 50 Hz policy step, using the RealSense intrinsics to map it to the trained `16×24` view. Depth stays in metres through the ONNX input. [RealSense projection and depth units](https://dev.realsenseai.com/docs/projection-in-realsense-sdk-2-0/)
 
-The remote uses the SDK example's button indices. Button `9` enables or stops control. Press `10 + 2` to stand, then press `5 + 2` after standing to start the policy. Button `11` returns to standing. If the depth stream times out during walking, the controller returns to standing.
+The remote uses the SDK example's button indices. Button `9` enables or stops control. Press `2 + 10` to stand, then press `2 + 5` for the depth policy or `2 + 6` for the lower-body policy. Use the same combinations to switch between walking policies. Button `11` returns to standing. If the depth stream times out during depth walking, the controller returns to standing.
 
 ### Notice
 For more reference information, please go to [Document Center](https://web.noetixrobotics.com/docs/).

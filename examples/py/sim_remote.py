@@ -7,7 +7,7 @@ import numpy as np
 
 
 EVENT = struct.Struct("<IhBB")  # Linux js_event
-BUTTON_MAP = {9: 7, 2: 4, 10: 6, 5: 2, 11: 11}  # SDK logical -> Linux physical
+BUTTON_MAP = {9: 7, 2: 4, 10: 6, 5: 2, 6: 3, 11: 11}  # SDK logical -> Linux physical
 
 
 def button_binding(value):
@@ -16,7 +16,7 @@ def button_binding(value):
         logical, physical = int(logical), int(physical)
         if logical in BUTTON_MAP and 0 <= physical <= 255:
             return logical, physical
-    raise argparse.ArgumentTypeError("expected LOGICAL=PHYSICAL with a logical button from 2, 5, 9, 10, 11")
+    raise argparse.ArgumentTypeError("expected LOGICAL=PHYSICAL with a logical button from 2, 5, 6, 9, 10, 11")
 
 
 class LinuxJoystick:

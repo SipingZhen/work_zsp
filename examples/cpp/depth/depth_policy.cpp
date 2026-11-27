@@ -1,4 +1,5 @@
 #include "depth_policy.h"
+#include "lower_body_policy.h"
 
 #include <nlohmann/json.hpp>
 
@@ -219,14 +220,21 @@ Joints DepthPolicy::step(const Observation& input) {
     return target;
 }
 
-PolicyRunner::PolicyRunner(const std::filesystem::path& model, int threads, int inference_frames)
-    : policy_(model, threads), inference_frames_(inference_frames) {
+PolicyRunner::PolicyRunner(const std::filesystem::path& depth_model, const std::filesystem::path& leg_model,
+                           const std::filesystem::path& leg_config, int threads, int inference_frames)
+    : policy_(depth_model, threads), legs_(std::make_unique<LowerBodyPolicy>(leg_model, leg_config, threads)),
+      inference_frames_(inference_frames) {
+    if (inference_frames_ > legs_->decimation()) {
+        throw std::runtime_error("Inference delay exceeds the lower-body policy period");
+    }
     if (inference_frames_ > 1) {
         Observation warmup{};
         warmup.positions = policy_.stand_positions();
         warmup.orientation[3] = 1;
         warmup.depth.fill(1);
         policy_.step(warmup);
+        warmup.positions = legs_->stand_positions();
+        legs_->step(warmup);
         worker_ = std::thread(&PolicyRunner::worker_loop, this);
     }
 }
@@ -242,17 +250,56 @@ PolicyRunner::~PolicyRunner() {
     }
 }
 
+const Joints& PolicyRunner::stand_positions() const {
+    return active_ == PolicyKind::depth ? policy_.stand_positions() : legs_->stand_positions();
+}
+
+const Joints& PolicyRunner::stiffness() const {
+    return active_ == PolicyKind::depth ? policy_.stiffness() : legs_->stiffness();
+}
+
+const Joints& PolicyRunner::damping() const {
+    return active_ == PolicyKind::depth ? policy_.damping() : legs_->damping();
+}
+
+std::array<float, 3> PolicyRunner::command(double forward, double yaw) const {
+    return active_ == PolicyKind::depth ? policy_.command(forward, yaw) : legs_->command(forward, yaw);
+}
+
+int PolicyRunner::decimation() const {
+    return active_ == PolicyKind::depth ? policy_.decimation() : legs_->decimation();
+}
+
+void PolicyRunner::select(PolicyKind kind) {
+    active_ = kind;
+    reset();
+}
+
 void PolicyRunner::reset() {
-    if (inference_frames_ == 1) {
-        policy_.reset();
-    } else {
-        std::lock_guard lock(mutex_);
-        reset_next_ = true;
-    }
+    std::lock_guard lock(mutex_);
+    ++generation_;
+    request_.reset();
+    result_.reset();
+    error_ = nullptr;
+    pending_ = false;
+    reset_next_ = true;
 }
 
 Joints PolicyRunner::run(const Observation& input) {
-    return policy_.step(input);
+    return step(active_, input, std::exchange(reset_next_, false));
+}
+
+Joints PolicyRunner::step(PolicyKind kind, const Observation& input, bool reset) {
+    if (kind == PolicyKind::depth) {
+        if (reset) {
+            policy_.reset();
+        }
+        return policy_.step(input);
+    }
+    if (reset) {
+        legs_->reset();
+    }
+    return legs_->step(input);
 }
 
 void PolicyRunner::submit(const Observation& input) {
@@ -261,7 +308,7 @@ void PolicyRunner::submit(const Observation& input) {
         if (pending_) {
             throw std::runtime_error("Policy inference did not finish within one policy period");
         }
-        request_ = Request{input, reset_next_};
+        request_ = Request{input, active_, generation_, reset_next_};
         reset_next_ = false;
         pending_ = true;
     }
@@ -276,9 +323,6 @@ std::optional<Joints> PolicyRunner::poll() {
     pending_ = false;
     auto result = std::exchange(result_, std::nullopt);
     auto error = std::exchange(error_, nullptr);
-    if (reset_next_) {
-        return std::nullopt;
-    }
     if (error) {
         std::rethrow_exception(error);
     }
@@ -299,16 +343,15 @@ void PolicyRunner::worker_loop() {
         std::optional<Joints> result;
         std::exception_ptr error;
         try {
-            if (request.reset) {
-                policy_.reset();
-            }
-            result = policy_.step(request.input);
+            result = step(request.kind, request.input, request.reset);
         } catch (...) {
             error = std::current_exception();
         }
         lock.lock();
-        result_ = result;
-        error_ = error;
+        if (request.generation == generation_) {
+            result_ = result;
+            error_ = error;
+        }
     }
 }
 

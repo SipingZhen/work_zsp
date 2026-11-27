@@ -11,7 +11,7 @@ import numpy as np
 
 from depth_camera import DepthSource, optical_rays
 from depth_policy import SDK_JOINT_NAMES
-from policy_process import add_inference_argument, open_depth_policy
+from policy_process import add_inference_argument, open_depth_policy, open_lower_body_policy
 from sim_remote import LinuxJoystick, button_binding
 from user_controller import MOTOR_PERIOD, STAND_DURATION, UserController, WorkMode
 
@@ -20,6 +20,8 @@ ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_XML = ROOT / "simulation/mjcf/N2.xml"
 POLICY_PATH = ROOT / "policy/n2_depth.onnx"
 ATTENTION_POLICY_PATH = ROOT / "policy/n2_depth_attention.onnx"
+LOWER_BODY_POLICY_PATH = ROOT / "policy/policy_user.onnx"
+LOWER_BODY_CONFIG = ROOT / "config/ning_user.yaml"
 DEFAULT_BASE_HEIGHT = 0.67
 
 
@@ -142,9 +144,10 @@ def draw_depth_points(scene, hits_world, depth, attention, token_shape, depth_ra
 
 
 class MujocoRobot:
-    def __init__(self, model, policy, base_height):
+    def __init__(self, model, policy, base_height, lower_body_policy=None):
         self.model, self.data, self.policy = model, mujoco.MjData(model), policy
         self.base_height = base_height
+        self.lower_body_policy = lower_body_policy
         self.base_id = model.body("base_link").id
         joints = [model.joint(name) for name in SDK_JOINT_NAMES]
         self.qpos = np.array([joint.qposadr.item() for joint in joints])
@@ -167,7 +170,7 @@ class MujocoRobot:
         self.depth_sample = None
         self.policy_depth_sample = None
         self.controller = UserController(self, SimpleNamespace, self.policy, self.camera,
-                                         clock=lambda: self.data.time)
+                                         lower_body_policy=self.lower_body_policy, clock=lambda: self.data.time)
         mujoco.mj_forward(self.model, self.data)
 
     def subscribe_robot_hardware_status(self, callback):
@@ -199,7 +202,7 @@ class MujocoRobot:
         if self.controller.policy_sampled:
             self.policy_depth_sample = self.camera.hits_world, self.camera.latest_frame()
         attention = self.policy.attention
-        if self.controller.mode != WorkMode.USERWALK:
+        if self.controller.mode != WorkMode.USERWALK or self.controller.active_policy is not self.policy:
             self.depth_sample = None
         elif attention is not None and attention is not previous_attention:
             sample = self.policy_depth_sample if self.policy.inference_frames == 1 else previous_sample
@@ -213,7 +216,7 @@ class MujocoRobot:
             data.qvel[:6] = 0
 
 
-def scripted_remote(sim_time, command, policy):
+def scripted_remote(sim_time, command, policy, policy_button):
     """Exercise the same button transitions when nobody is driving the simulation."""
     buttons = np.zeros(14, dtype=bool)
     if sim_time < 0.1:
@@ -221,7 +224,7 @@ def scripted_remote(sim_time, command, policy):
     elif 0.2 <= sim_time < 0.3:
         buttons[[2, 10]] = True
     elif STAND_DURATION + 0.3 <= sim_time < STAND_DURATION + 0.4:
-        buttons[[2, 5]] = True
+        buttons[[2, policy_button]] = True
     axes = (command / policy.command_ranges[[2, 0], 1]).clip(-1, 1)
     return SimpleNamespace(button=buttons, axes=axes)
 
@@ -258,6 +261,8 @@ def main():
                             help="Run a scripted controller test")
     parser.add_argument("--vx", type=float, default=0.0, help="Scripted forward command in m/s")
     parser.add_argument("--yaw", type=float, default=0.0, help="Scripted yaw command in rad/s")
+    parser.add_argument("--policy", choices=("depth", "legs"), default="depth",
+                        help="Policy selected by --no-joystick")
     parser.add_argument("--joystick-device", default="/dev/input/js0")
     parser.add_argument("--joystick-button-map", type=button_binding, action="append", default=[])
     parser.add_argument("--joystick-forward-axis", type=int, choices=range(256), default=1, metavar="AXIS")
@@ -287,20 +292,23 @@ def main():
         ) if args.joystick else nullcontext(None)
         show_points = not args.headless and not args.no_vis_attention
         policy_path = ATTENTION_POLICY_PATH if show_points else POLICY_PATH
-        with source as joystick, open_depth_policy(policy_path, args.inference_frames) as policy:
+        lower_body_context = open_lower_body_policy(LOWER_BODY_POLICY_PATH, LOWER_BODY_CONFIG, args.inference_frames)
+        with source as joystick, open_depth_policy(policy_path, args.inference_frames) as policy, \
+                lower_body_context as lower_body_policy:
             model = load_model(args.xml, args.terrain, args.step_height)
-            robot = MujocoRobot(model, policy, args.base_height)
+            robot = MujocoRobot(model, policy, args.base_height, lower_body_policy)
             view = nullcontext(None) if args.headless else passive_viewer(model, robot.data, on_key)
-            run(robot, joystick, view, reset, duration, np.array([args.yaw, args.vx]))
+            run(robot, joystick, view, reset, duration, np.array([args.yaw, args.vx]), args.policy)
     except OSError as error:
         parser.exit(1, f"{error}\nUse --joystick-device to select a joystick or --no-joystick for a scripted run.\n")
 
 
-def run(robot, joystick, view, reset, duration, command):
+def run(robot, joystick, view, reset, duration, command, scripted_policy):
     start = time.monotonic()
     ticks = 0
     token_shape = robot.policy.config.get("attention_token_shape")
     depth_range = robot.policy.config["depth_range"]
+    policy, button = ((robot.policy, 5) if scripted_policy == "depth" else (robot.lower_body_policy, 6))
     with view as viewer:
         if viewer is not None:
             with viewer.lock():
@@ -318,7 +326,7 @@ def run(robot, joystick, view, reset, duration, command):
                         reset.clear()
                         robot.reset()
                     remote = (joystick.poll() if joystick is not None else
-                              scripted_remote(robot.data.time, command, robot.policy))
+                              scripted_remote(robot.data.time, command, policy, button))
                     robot.step(remote)
                     if viewer is not None and token_shape is not None and (ticks + 1) % 8 == 0:
                         sample = robot.depth_sample or (robot.camera.hits_world, robot.camera.latest_frame(), None)

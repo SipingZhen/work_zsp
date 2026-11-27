@@ -21,22 +21,27 @@ class WorkMode(Enum):
 
 
 class UserController:
-    def __init__(self, ctrl, motor_cmd, policy, camera, *, clock=time.monotonic):
+    def __init__(self, ctrl, motor_cmd, policy, camera, *, lower_body_policy=None, clock=time.monotonic):
         self.ctrl = ctrl
         self.policy = policy
+        self.lower_body_policy = lower_body_policy
+        self.active_policy = policy
         self.camera = camera
         self.clock = clock
         self.status = None
         self.buttons = np.zeros(14, dtype=bool)
         self.mode = WorkMode.DEFAULT
+        self.fall_latched = False
         self.policy_sampled = False
         self.commands = [motor_cmd() for _ in policy.stand_pos]
         for i, cmd in enumerate(self.commands):
             cmd.motor_id = i
             cmd.vel = cmd.tau = 0.0
 
-        # The SDK is commanded at 500 Hz and holds each 50 Hz policy target.
+        # The SDK is commanded at 500 Hz and holds the latest policy target.
         self.decimation = round(policy.config["control_dt"] / MOTOR_PERIOD)
+        if lower_body_policy and lower_body_policy.inference_frames > lower_body_policy.config["decimation"]:
+            raise ValueError("Inference delay exceeds the lower-body policy period")
         self.pose_kp = np.tile([20.0] * 4 + [50.0] * 5, 2)
         self.pose_kd = np.tile([0.1] * 4 + [1.0] * 5, 2)
         self.lie_pos = np.zeros_like(policy.stand_pos)
@@ -45,14 +50,25 @@ class UserController:
     def on_status(self, status):
         self.status = self.clock(), status
 
-    def set_mode(self, mode, joint_pos, now):
+    def set_mode(self, mode, joint_pos, now, policy=None):
+        was_walking = self.mode == WorkMode.USERWALK
+        if was_walking:
+            self.active_policy.reset()
         self.mode = mode
         self.mode_start = now
         self.start_pos = joint_pos
         if mode == WorkMode.USERWALK:
-            self.policy.reset()
+            self.active_policy = self.policy if policy is None else policy
+            self.active_policy.reset()
+            self.decimation = (round(self.policy.config["control_dt"] / MOTOR_PERIOD)
+                               if self.active_policy is self.policy else self.active_policy.config["decimation"])
             self.policy_tick = 0
-            self.walk_target = self.policy.stand_pos
+            self.switch_wait_ticks = 0
+            if not was_walking:
+                self.walk_target = self.policy.stand_pos
+                self.walk_gains = self.pose_kp, self.pose_kd
+            model = "n2_depth.onnx" if self.active_policy is self.policy else "policy_user.onnx"
+            print(f"Policy: {model}", flush=True)
         print(mode.name, flush=True)
 
     def send_targets(self, target, kp, kd):
@@ -101,6 +117,7 @@ class UserController:
         except ValueError as error:
             disable_reason = str(error)
         if disable_reason is not None:
+            self.fall_latched = True
             if self.mode != WorkMode.DEFAULT:
                 print(disable_reason, flush=True)
                 self.set_mode(WorkMode.DEFAULT, None, now)
@@ -116,33 +133,38 @@ class UserController:
             return
 
         stand_pressed = buttons[2] and buttons[10] and (pressed[2] or pressed[10])
-        walk_pressed = buttons[2] and buttons[5] and (pressed[2] or pressed[5])
+        depth_pressed = buttons[2] and buttons[5] and (pressed[2] or pressed[5])
+        legs_pressed = buttons[2] and buttons[6] and (pressed[2] or pressed[6])
+        selected = self.lower_body_policy if legs_pressed else self.policy if depth_pressed else None
         if pressed[9]:
+            self.fall_latched = False
             mode = WorkMode.LIE if self.mode == WorkMode.DEFAULT else WorkMode.DEFAULT
             self.set_mode(mode, joint_pos, now)
-        elif pressed[11] and self.mode == WorkMode.DEFAULT:
+        elif pressed[11] and self.mode == WorkMode.DEFAULT and not self.fall_latched:
             self.set_mode(WorkMode.LIE, joint_pos, now)
         elif (
             (stand_pressed and self.mode in (WorkMode.LIE, WorkMode.USERWALK))
             or (pressed[11] and self.mode == WorkMode.USERWALK)
         ):
             self.set_mode(WorkMode.STAND, joint_pos, now)
-        elif self.mode == WorkMode.STAND and walk_pressed:
-            if now - self.mode_start < STAND_DURATION:
+        elif selected is not None and (
+            self.mode == WorkMode.STAND or (self.mode == WorkMode.USERWALK and selected is not self.active_policy)
+        ):
+            if self.mode == WorkMode.STAND and now - self.mode_start < STAND_DURATION:
                 print("Wait for the standing transition to finish", flush=True)
-            elif self.camera.latest_frame() is None:
+            elif selected is self.policy and self.camera.latest_frame() is None:
                 print("Waiting for RealSense depth", flush=True)
             else:
-                self.set_mode(WorkMode.USERWALK, joint_pos, now)
+                self.set_mode(WorkMode.USERWALK, joint_pos, now, selected)
 
         if self.mode == WorkMode.USERWALK:
-            depth = self.camera.latest_frame()
-            if depth is None:
+            auxiliary = self.camera.latest_frame() if self.active_policy is self.policy else now - self.mode_start
+            if auxiliary is None:
                 print("RealSense depth timed out", flush=True)
                 self.set_mode(WorkMode.STAND, joint_pos, now)
             else:
                 try:
-                    self.handle_walk_mode(status, motors, joint_pos, remote.axes, depth)
+                    self.handle_walk_mode(status, motors, joint_pos, remote.axes, auxiliary)
                     return
                 except ValueError as error:
                     print(error, flush=True)
@@ -153,23 +175,30 @@ class UserController:
         else:
             self.handle_pose_mode(now)
 
-    def handle_walk_mode(self, status, motors, joint_pos, axes, depth):
-        inference_frames = self.policy.inference_frames
+    def handle_walk_mode(self, status, motors, joint_pos, axes, auxiliary):
+        policy = self.active_policy
+        inference_frames = policy.inference_frames
         if inference_frames > 1 and (self.policy_tick == 0 or self.policy_tick >= inference_frames):
-            target = self.policy.poll()
+            target = policy.poll()
             if target is not None:
                 self.walk_target = target
+                self.walk_gains = policy.kp, policy.kd
 
         if self.policy_tick == 0:
             joint_vel = np.array([motor.vel for motor in motors], dtype=np.float32)
             imu = status.imu_data
             command = np.asarray([axes[1], 0.0, axes[0]], dtype=np.float32)
-            command *= self.policy.command_ranges[:, 1]
-            inputs = joint_pos, joint_vel, imu.ori, imu.angular_vel, command, depth
+            command *= policy.command_ranges[:, 1]
+            inputs = joint_pos, joint_vel, imu.ori, imu.angular_vel, command, auxiliary
             if inference_frames == 1:
-                self.walk_target = self.policy.step(*inputs)
-            else:
-                self.policy.submit(*inputs)
-            self.policy_sampled = True
-        self.send_targets(self.walk_target, self.policy.kp, self.policy.kd)
+                self.walk_target = policy.step(*inputs)
+                self.walk_gains = policy.kp, policy.kd
+            elif policy.submit(*inputs) is False:
+                self.switch_wait_ticks += 1
+                if self.switch_wait_ticks >= self.decimation:
+                    raise ValueError("Previous policy inference is still pending after switching")
+                self.send_targets(self.walk_target, *self.walk_gains)
+                return
+            self.policy_sampled = policy is self.policy
+        self.send_targets(self.walk_target, *self.walk_gains)
         self.policy_tick = (self.policy_tick + 1) % self.decimation

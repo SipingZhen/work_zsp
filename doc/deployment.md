@@ -39,18 +39,18 @@ flowchart LR
 
 ### 启动和控制循环
 
-`main()` 从仓库根目录的 `build/` 导入 `lowcontrol_py`，加载深度 ONNX，再启动相机并初始化 `LowController`。`UserController.on_status()` 接收 `RobotHardwareStatus`，将状态和接收时间一起保存。实机使用单调时钟，仿真使用模拟时钟。`process()` 使用该状态处理遥控、选择模式并发送关节命令。主循环的目标周期是 `2 ms`，模型周期是 `20 ms`，因此每 10 个控制周期执行一次推理。两次推理之间复用上一组目标。对应的名义频率为控制 `500 Hz`、推理 `50 Hz`。[Python 部署入口](../examples/py/test_policy.py) · [共用控制器](../examples/py/user_controller.py)
+`main()` 从仓库根目录的 `build/` 导入 `lowcontrol_py`，加载两套 ONNX，再尝试启动相机并初始化 `LowController`。`UserController.on_status()` 接收 `RobotHardwareStatus`，将状态和接收时间一起保存。实机使用单调时钟，仿真使用模拟时钟。`process()` 使用该状态处理遥控、选择策略并发送关节命令。主循环的目标周期是 `2 ms`，深度策略每 10 个控制周期推理一次，下肢策略按当前 `ning_user.yaml` 每 5 个控制周期推理一次。两次推理之间复用上一组目标。[Python 部署入口](../examples/py/test_policy.py) · [共用控制器](../examples/py/user_controller.py)
 
 | 模式 | 代码行为 |
 | --- | --- |
 | `DEFAULT` | 初始模式。状态回调开始提供数据后，默认模式发送 `kp = 0`、`kd = 0.1` 的低阻尼命令。 |
 | `LIE` | 从进入模式时的位置起，用约 2 秒过渡到全零目标角。 |
 | `STAND` | 用约 2 秒过渡到模型元数据给出的默认关节角。站立和趴下过渡采用 `UserController` 中定义的 `pose_kp` 和 `pose_kd`。 |
-| `USERWALK` | 进入时清零上一动作和速度历史。`handle_walk_mode()` 周期性执行策略并使用模型元数据中的增益下发关节目标。 |
+| `USERWALK` | 进入或切换策略时重置历史。深度策略使用模型元数据，下肢策略使用 `ning_user.yaml`，等待首个新结果期间沿用上一组关节目标。 |
 
-按键 `9` 在默认模式与受控模式之间切换，启用后先进入 `LIE`。`10 + 2` 从趴下或步态切到站立。站立过渡完成且有新鲜深度帧时，`5 + 2` 启动步态。步态中按 `11` 回到站立，在默认模式按 `11` 可进入趴下。纵向指令取自 `axes[1]`，偏航取自 `axes[0]`，横向置零。模型限制前向速度指令在 `0–1 m/s`、偏航角速度指令在 `−0.6–0.6 rad/s`。
+按键 `9` 在默认模式与受控模式之间切换，启用后先进入 `LIE`。`2 + 10` 从趴下或步态切到站立。站稳后或在步态中，`2 + 5` 选择深度策略，`2 + 6` 选择下肢策略。步态中按 `11` 回到站立。纵向指令取自 `axes[1]`，偏航取自 `axes[0]`，横向置零。深度模型限制前向速度指令在 `0–1 m/s`、偏航角速度指令在 `−0.6–0.6 rad/s`。
 
-状态超过 `0.2 s` 未更新或关节位置出现非有限值时，控制器进入 `DEFAULT`。步态中深度超过 `0.2 s` 未更新时进入 `STAND`，策略发现观测或输出异常并抛出 `ValueError` 时也进入 `STAND`。实机处理 `Ctrl+C` 退出时，如果已经收到硬件状态，程序会下发一次默认模式命令并关闭相机。[模式与超时处理](../examples/py/user_controller.py)
+状态超过 `0.2 s` 未更新或关节位置出现非有限值时，控制器进入 `DEFAULT`。运行深度策略时，深度超过 `0.2 s` 未更新则进入 `STAND`。策略发现观测或输出异常并抛出 `ValueError` 时也进入 `STAND`。实机处理 `Ctrl+C` 退出时，如果已经收到硬件状态，程序会下发一次默认模式命令并关闭相机。[模式与超时处理](../examples/py/user_controller.py)
 
 实机和 MuJoCo 都在每个控制周期检查 IMU。机身 Z 轴偏离竖直超过 `45°`，或 IMU 四元数无效时，控制器立即进入 `DEFAULT`，关节只保留 `kd = 0.1` 的低阻尼。扶正后松开并重新按启动键，恢复趴下、站立和步态的操作流程。[摔倒保护](../examples/py/user_controller.py)
 
@@ -128,6 +128,7 @@ MuJoCo 窗口默认在地形上显示深度命中点。进入步态后，点位�
 | 启动或停止 | `7` | `9` |
 | 站立 | `4 + 6` | `2 + 10` |
 | 启动深度步态 | `4 + 2` | `2 + 5` |
+| 启动下肢步态 | `4 + 3` | `2 + 6` |
 | 从步态回到站立 | `11` | `11` |
 
 仿真默认使用物理轴 `1` 的反向控制前进，物理轴 `3` 的反向控制转向。用 `--joystick-debug` 查看设备上报的编号，`--joystick-button-map 11=1` 可将实机逻辑键 `11` 映射到该手柄的物理键 `1`。轴编号和方向可用 `--joystick-forward-axis`、`--joystick-yaw-axis`、`--joystick-forward-sign` 和 `--joystick-yaw-sign` 调整。[手柄适配](../examples/py/sim_remote.py) · [Linux joydev 事件接口](https://www.kernel.org/doc/html/v4.14/input/joydev/joystick-api.html)
