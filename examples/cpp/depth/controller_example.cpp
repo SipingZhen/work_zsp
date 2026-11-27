@@ -17,6 +17,7 @@ namespace {
 using namespace n2_depth;
 
 const auto project = std::filesystem::path(N2_PROJECT_ROOT);
+constexpr int default_inference_frames = 2;
 volatile std::sig_atomic_t interrupted = 0;
 
 void on_signal(int) { interrupted = 1; }
@@ -25,7 +26,7 @@ struct Options {
     std::filesystem::path model = project / "policy/n2_depth.onnx";
     int threads = 2;
     int camera_fps = 90;
-    int inference_frames = 4;
+    int inference_frames = default_inference_frames;
     bool check = false;
     bool help = false;
 };
@@ -164,7 +165,8 @@ int main(int argc, char** argv) {
         if (options.help) {
             std::cout << "Usage: n2_depth_deploy [--check] [--model PATH] [--camera-fps 90] "
                          "[--threads 2] [--inference-frames 1..5]\n"
-                         "Mode 1 runs synchronously. Modes 2–5 use an inference thread. Default: 4.\n";
+                         "Mode 1 runs synchronously. Modes 2–5 use an inference thread. Default: "
+                      << default_inference_frames << ".\n";
             return 0;
         }
         std::signal(SIGINT, on_signal);
