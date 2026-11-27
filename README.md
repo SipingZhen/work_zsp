@@ -31,6 +31,8 @@ To build the examples inside this repository:
 
 ### N2 depth policy
 
+The C++ deployment target is `n2_depth_deploy`. For the Xavier NX native build and MuJoCo commands, see [Jetson deployment and sim2sim](doc/jetson_sim2sim.md).
+
 Use the same Python environment to install the depth policy dependencies and build the Python binding with GCC 11.
 
 ```bash

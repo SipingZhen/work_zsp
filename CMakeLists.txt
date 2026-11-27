@@ -30,27 +30,20 @@ elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "(x86_64)|(AMD64)|(^i686)")
 endif()
 
 option(BUILD_CPP_EXAMPLES "Build the C++ examples" ON)
+option(BUILD_PYTHON_BINDINGS "Build the Python SDK bindings" ON)
+option(BUILD_CPP_DEPTH "Build the C++ N2 depth deployment" OFF)
 
 find_package(Eigen3 REQUIRED)
-find_package(pybind11 REQUIRED)
 
-pybind11_add_module(highcontrol_py pybind/highcontrol_pybind.cpp)
-
-pybind11_add_module(lowcontrol_py pybind/lowcontrol_pybind.cpp)
-
-target_link_libraries(highcontrol_py
-    PRIVATE
-    noetix_n2_sdk
-    ${DDS_LIB_DIR}/libddsc.so
-    ${DDS_LIB_DIR}/libddscxx.so
-)
-
-target_link_libraries(lowcontrol_py
-    PRIVATE
-    noetix_n2_sdk
-    ${DDS_LIB_DIR}/libddsc.so
-    ${DDS_LIB_DIR}/libddscxx.so
-)
+if(BUILD_PYTHON_BINDINGS)
+        find_package(pybind11 REQUIRED)
+        pybind11_add_module(highcontrol_py pybind/highcontrol_pybind.cpp)
+        pybind11_add_module(lowcontrol_py pybind/lowcontrol_pybind.cpp)
+        target_link_libraries(highcontrol_py PRIVATE noetix_n2_sdk
+            ${DDS_LIB_DIR}/libddsc.so ${DDS_LIB_DIR}/libddscxx.so)
+        target_link_libraries(lowcontrol_py PRIVATE noetix_n2_sdk
+            ${DDS_LIB_DIR}/libddsc.so ${DDS_LIB_DIR}/libddscxx.so)
+endif()
 
 include_directories(${CMAKE_SOURCE_DIR}/include)
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm.*|arm|aarch64")
@@ -62,6 +55,7 @@ elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "(x86_64)|(AMD64)|(^i686)")
         include_directories(${CMAKE_SOURCE_DIR}/dds/x86_64/include/ddsc)
         include_directories(${CMAKE_SOURCE_DIR}/dds/x86_64/include)
 endif()
+
 add_compile_definitions(SDK_ROOT="${CMAKE_BINARY_DIR}/..")
 include_directories(${EIGEN3_INCLUDE_DIRS})
 
@@ -92,4 +86,8 @@ if(BUILD_CPP_EXAMPLES)
                 ${DDS_LIB_DIR}/libddsc.so
                 ${DDS_LIB_DIR}/libddscxx.so
         )
+endif()
+
+if(BUILD_CPP_DEPTH)
+        add_subdirectory(examples/cpp/depth)
 endif()
