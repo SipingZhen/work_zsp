@@ -27,7 +27,7 @@ def main():
     with ExitStack() as stack:
         policy = stack.enter_context(open_depth_policy(ROOT / "policy/n2_depth.onnx", args.inference_frames))
         lower_body = stack.enter_context(open_lower_body_policy(ROOT / "policy/policy_user.onnx",
-                                                               ROOT / "config/ning_user.yaml", args.inference_frames))
+                                                               ROOT / "config/ning_walk.yaml", args.inference_frames))
         try:
             camera = stack.enter_context(RealSenseDepth(policy.config["camera"], args.camera_fps))
         except (ImportError, RuntimeError, ValueError) as error:

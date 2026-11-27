@@ -21,7 +21,7 @@ DEFAULT_XML = ROOT / "simulation/mjcf/N2.xml"
 POLICY_PATH = ROOT / "policy/n2_depth.onnx"
 ATTENTION_POLICY_PATH = ROOT / "policy/n2_depth_attention.onnx"
 LOWER_BODY_POLICY_PATH = ROOT / "policy/policy_user.onnx"
-LOWER_BODY_CONFIG = ROOT / "config/ning_user.yaml"
+LOWER_BODY_CONFIG = ROOT / "config/ning_walk.yaml"
 DEFAULT_BASE_HEIGHT = 0.67
 
 
@@ -225,7 +225,7 @@ def scripted_remote(sim_time, command, policy, policy_button):
         buttons[[2, 10]] = True
     elif STAND_DURATION + 0.3 <= sim_time < STAND_DURATION + 0.4:
         buttons[[2, policy_button]] = True
-    axes = (command / policy.command_ranges[[2, 0], 1]).clip(-1, 1)
+    axes = (command / policy.command_gain[[2, 0]]).clip(-1, 1)
     return SimpleNamespace(button=buttons, axes=axes)
 
 

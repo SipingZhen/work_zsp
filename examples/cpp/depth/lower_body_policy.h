@@ -24,9 +24,11 @@ private:
     std::string input_name_, output_name_;
     Joints stand_positions_{}, stiffness_{}, damping_{};
     double action_scale_{}, clip_observations_{}, clip_actions_{};
-    double linear_scale_{}, gyro_scale_{}, quaternion_scale_{}, position_scale_{}, velocity_scale_{}, forward_scale_{};
+    double gyro_scale_{}, gravity_scale_{}, position_scale_{}, velocity_scale_{}, forward_gain_{};
+    std::array<std::array<double, 2>, 3> command_ranges_{};
     int decimation_{};
-    std::array<float, 200> history_{};
+    bool first_step_ = true;
+    std::array<float, 195> history_{};
     std::array<float, 10> last_action_{};
 };
 

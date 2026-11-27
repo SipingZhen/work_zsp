@@ -82,7 +82,7 @@ void UserController::send_pose(Clock::time_point now) {
 }
 
 void UserController::send_walk(Observation& observation, const noetix::RobotHardwareStatus& robot,
-                               const DepthImage* depth, Clock::time_point now) {
+                               const DepthImage* depth) {
     const int frames = runner_.inference_frames();
     if (frames > 1 && (policy_tick_ == 0 || policy_tick_ >= frames)) {
         if (const auto target = runner_.poll()) {
@@ -100,7 +100,6 @@ void UserController::send_walk(Observation& observation, const noetix::RobotHard
         if (depth) {
             observation.depth = *depth;
         }
-        observation.elapsed = std::chrono::duration<double>(now - mode_start_).count();
         if (frames == 1) {
             walk_target_ = runner_.run(observation);
             walk_kp_ = runner_.stiffness();
@@ -197,7 +196,7 @@ void UserController::process() {
             if (needs_depth && !depth) {
                 throw std::runtime_error("RealSense depth timed out");
             }
-            send_walk(observation, robot, depth ? &*depth : nullptr, now);
+            send_walk(observation, robot, depth ? &*depth : nullptr);
             return;
         } catch (const std::exception& error) {
             std::cerr << error.what() << '\n';

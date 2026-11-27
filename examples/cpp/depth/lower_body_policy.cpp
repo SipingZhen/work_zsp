@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <numeric>
 #include <stdexcept>
 #include <vector>
 
@@ -12,10 +11,8 @@ namespace n2_depth {
 namespace {
 
 constexpr std::array<std::size_t, 10> leg_indices = {4, 5, 6, 7, 8, 13, 14, 15, 16, 17};
-constexpr std::array<int64_t, 2> observation_shape = {1, 200};
-constexpr std::size_t frame_size = 40;
-constexpr double gait_period = 0.64;
-constexpr double tau = 6.283185307179586;
+constexpr std::array<int64_t, 2> observation_shape = {1, 195};
+constexpr std::size_t frame_size = 39;
 
 Ort::SessionOptions options(int threads) {
     Ort::SessionOptions result;
@@ -58,20 +55,20 @@ LowerBodyPolicy::LowerBodyPolicy(const std::filesystem::path& model,
     const auto output_type = session_.GetOutputTypeInfo(0);
     const auto input = input_type.GetTensorTypeAndShapeInfo();
     const auto output = output_type.GetTensorTypeAndShapeInfo();
-    if (input.GetShape() != std::vector<int64_t>{1, 200} || output.GetShape() != std::vector<int64_t>{1, 10} ||
+    if (input.GetShape() != std::vector<int64_t>{1, 195} || output.GetShape() != std::vector<int64_t>{1, 10} ||
         input.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT ||
         output.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
-        throw std::runtime_error("Expected a float32 [1, 200] -> [1, 10] lower-body model");
+        throw std::runtime_error("Expected a float32 [1, 195] -> [1, 10] lower-body model");
     }
     Ort::AllocatorWithDefaultOptions allocator;
     input_name_ = session_.GetInputNameAllocated(0, allocator).get();
     output_name_ = session_.GetOutputNameAllocated(0, allocator).get();
 
-    const auto cfg = YAML::LoadFile(config.string())["user"];
+    const auto cfg = YAML::LoadFile(config.string())["walk"];
     const auto size = cfg["size"];
-    if (size["stack_size"].as<int>() != 5 || size["observations_size"].as<int>() != 40 ||
+    if (size["stack_size"].as<int>() != 5 || size["observations_size"].as<int>() != 39 ||
         size["actions_size"].as<int>() != 10) {
-        throw std::runtime_error("Expected 5 x 40 lower-body observations and 10 actions");
+        throw std::runtime_error("Expected 5 x 39 lower-body observations and 10 actions");
     }
     const auto control = cfg["control"];
     stand_positions_ = joints(cfg["init_state"]["default_joint_angle"]);
@@ -82,53 +79,66 @@ LowerBodyPolicy::LowerBodyPolicy(const std::filesystem::path& model,
     clip_observations_ = scalar(cfg["normalization"]["clip_scales"]["clip_observations"]);
     clip_actions_ = scalar(cfg["normalization"]["clip_scales"]["clip_actions"]);
     const auto scales = cfg["normalization"]["obs_scales"];
-    linear_scale_ = scalar(scales["lin_vel"]);
     gyro_scale_ = scalar(scales["ang_vel"]);
-    quaternion_scale_ = scalar(scales["quat"]);
+    gravity_scale_ = scalar(scales["quat"]);
     position_scale_ = scalar(scales["dof_pos"]);
     velocity_scale_ = scalar(scales["dof_vel"]);
-    forward_scale_ = scalar(cfg["axis_mappings"]["scalex"]);
-    if (decimation_ < 1 || clip_observations_ <= 0 || clip_actions_ <= 0) {
+    forward_gain_ = scalar(cfg["axis_mappings"]["scalex"]) * scalar(scales["lin_vel"]);
+    const auto ranges = cfg["command_ranges"];
+    constexpr std::array<const char*, 3> axes = {"x", "y", "yaw"};
+    for (std::size_t i = 0; i < axes.size(); ++i) {
+        command_ranges_[i] = {scalar(ranges[std::string("min_") + axes[i]]),
+                              scalar(ranges[std::string("max_") + axes[i]])};
+        if (command_ranges_[i][0] > command_ranges_[i][1]) {
+            throw std::runtime_error("Invalid lower-body command range");
+        }
+    }
+    if (decimation_ < 1 || clip_observations_ <= 0 || clip_actions_ <= 0 || !std::isfinite(forward_gain_)) {
         throw std::runtime_error("Invalid lower-body control period or clipping limits");
     }
 }
 
 std::array<float, 3> LowerBodyPolicy::command(double forward, double yaw) const {
-    return {static_cast<float>(forward * forward_scale_), 0, static_cast<float>(yaw)};
+    return {static_cast<float>(std::clamp(forward, -1.0, 1.0) * forward_gain_),
+            0, static_cast<float>(yaw * gyro_scale_)};
 }
 
 void LowerBodyPolicy::reset() {
     history_.fill(0);
     last_action_.fill(0);
+    first_step_ = true;
 }
 
 Joints LowerBodyPolicy::step(const Observation& input) {
-    const auto& quat = input.orientation;
-    const double norm = std::sqrt(std::inner_product(quat.begin(), quat.end(), quat.begin(), 0.0));
-    if (!std::isfinite(norm) || norm < 1e-6) {
-        throw std::runtime_error("Invalid IMU quaternion");
+    const auto gravity = projected_gravity(input.orientation);
+    std::array<double, frame_size> frame{};
+    for (std::size_t i = 0; i < gravity.size(); ++i) {
+        frame[i] = std::clamp<double>(input.command[i], command_ranges_[i][0], command_ranges_[i][1]);
+        frame[3 + i] = input.angular_velocity[i] * gyro_scale_;
+        frame[6 + i] = gravity[i] * gravity_scale_;
     }
-    const double x = quat[0] / norm, y = quat[1] / norm, z = quat[2] / norm, w = quat[3] / norm;
-    const double roll = std::atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y));
-    const double pitch = std::asin(std::clamp(2 * (w * y - z * x), -1.0, 1.0));
-    const double phase = tau * input.elapsed / gait_period;
-    std::array<double, frame_size> frame = {std::sin(phase), std::cos(phase),
-        input.command[0] * linear_scale_, input.command[1] * linear_scale_, input.command[2] * gyro_scale_,
-        input.angular_velocity[0] * gyro_scale_, input.angular_velocity[1] * gyro_scale_,
-        input.angular_velocity[2] * gyro_scale_, roll * quaternion_scale_, pitch * quaternion_scale_};
     for (std::size_t i = 0; i < leg_indices.size(); ++i) {
         const auto j = leg_indices[i];
-        frame[10 + i] = (input.positions[j] - stand_positions_[j]) * position_scale_;
-        frame[20 + i] = input.velocities[j] * velocity_scale_;
-        frame[30 + i] = last_action_[i];
+        frame[9 + i] = (input.positions[j] - stand_positions_[j]) * position_scale_;
+        frame[19 + i] = input.velocities[j] * velocity_scale_;
+        frame[29 + i] = last_action_[i];
     }
-    std::move(history_.begin() + frame_size, history_.end(), history_.begin());
-    std::transform(frame.begin(), frame.end(), history_.end() - frame_size, [this](double value) {
+    std::array<float, frame_size> observation{};
+    std::transform(frame.begin(), frame.end(), observation.begin(), [this](double value) {
         if (!std::isfinite(value)) {
             throw std::runtime_error("Invalid lower-body observation");
         }
         return static_cast<float>(std::clamp(value, -clip_observations_, clip_observations_));
     });
+    if (first_step_) {
+        for (std::size_t offset = 0; offset < history_.size(); offset += frame_size) {
+            std::copy(observation.begin(), observation.end(), history_.begin() + offset);
+        }
+        first_step_ = false;
+    } else {
+        std::move(history_.begin() + frame_size, history_.end(), history_.begin());
+        std::copy(observation.begin(), observation.end(), history_.end() - frame_size);
+    }
     const auto memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
     const auto tensor = Ort::Value::CreateTensor<float>(memory, history_.data(), history_.size(),
                                                        observation_shape.data(), observation_shape.size());

@@ -33,7 +33,6 @@ struct Observation {
     std::array<double, 3> angular_velocity;
     std::array<float, 3> command;
     DepthImage depth;
-    double elapsed = 0;
 };
 
 std::array<float, 3> projected_gravity(const std::array<double, 4>& quaternion);

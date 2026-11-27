@@ -158,13 +158,14 @@ class UserController:
                 self.set_mode(WorkMode.USERWALK, joint_pos, now, selected)
 
         if self.mode == WorkMode.USERWALK:
-            auxiliary = self.camera.latest_frame() if self.active_policy is self.policy else now - self.mode_start
-            if auxiliary is None:
+            needs_depth = self.active_policy is self.policy
+            depth = self.camera.latest_frame() if needs_depth else None
+            if needs_depth and depth is None:
                 print("RealSense depth timed out", flush=True)
                 self.set_mode(WorkMode.STAND, joint_pos, now)
             else:
                 try:
-                    self.handle_walk_mode(status, motors, joint_pos, remote.axes, auxiliary)
+                    self.handle_walk_mode(status, motors, joint_pos, remote.axes, depth)
                     return
                 except ValueError as error:
                     print(error, flush=True)
@@ -175,7 +176,7 @@ class UserController:
         else:
             self.handle_pose_mode(now)
 
-    def handle_walk_mode(self, status, motors, joint_pos, axes, auxiliary):
+    def handle_walk_mode(self, status, motors, joint_pos, axes, depth):
         policy = self.active_policy
         inference_frames = policy.inference_frames
         if inference_frames > 1 and (self.policy_tick == 0 or self.policy_tick >= inference_frames):
@@ -187,9 +188,9 @@ class UserController:
         if self.policy_tick == 0:
             joint_vel = np.array([motor.vel for motor in motors], dtype=np.float32)
             imu = status.imu_data
-            command = np.asarray([axes[1], 0.0, axes[0]], dtype=np.float32)
-            command *= policy.command_ranges[:, 1]
-            inputs = joint_pos, joint_vel, imu.ori, imu.angular_vel, command, auxiliary
+            command = np.asarray([np.clip(axes[1], -1, 1), 0.0, axes[0]], dtype=np.float32)
+            command *= policy.command_gain
+            inputs = joint_pos, joint_vel, imu.ori, imu.angular_vel, command, depth
             if inference_frames == 1:
                 self.walk_target = policy.step(*inputs)
                 self.walk_gains = policy.kp, policy.kd

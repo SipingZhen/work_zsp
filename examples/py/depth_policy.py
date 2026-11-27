@@ -55,6 +55,7 @@ class DepthPolicy:
             cfg["command_ranges"][name]
             for name in ("lin_vel_x", "lin_vel_y", "ang_vel_z")
         ], dtype=np.float32)
+        self.command_gain = self.command_ranges[:, 1]
 
         inputs = cfg["inputs"]
         self.proprio = np.empty(inputs["proprio"], dtype=np.float32)

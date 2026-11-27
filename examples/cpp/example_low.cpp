@@ -870,7 +870,7 @@ int main() {
         printf("cur path is %s\n", path.c_str());
         ctrl = LowController::Instance();
         ctrl->init();
-        loadModel(path + "/policy/policy_user.onnx");
+        loadModel(path + "/policy/policy_user_legacy.onnx");
         init();
         while (1) {
                 auto start_time = std::chrono::steady_clock::now();

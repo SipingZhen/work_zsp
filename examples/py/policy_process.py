@@ -18,10 +18,11 @@ def run_policy(connection, policy_type, args):
     with connection:
         policy = policy_type(*args)
         auxiliary = (np.ones(policy.config["inputs"]["depth_m"][-2:], dtype=np.float32)
-                     if policy_type is DepthPolicy else 0.0)
+                     if policy_type is DepthPolicy else None)
         policy.step(policy.stand_pos, np.zeros_like(policy.stand_pos), [0, 0, 0, 1],
                     np.zeros(3), np.zeros(3), auxiliary)
-        connection.send((policy.config, policy.stand_pos, policy.kp, policy.kd, policy.command_ranges))
+        connection.send((policy.config, policy.stand_pos, policy.kp, policy.kd,
+                         policy.command_ranges, policy.command_gain))
         while True:
             try:
                 reset, inputs = connection.recv()
@@ -47,7 +48,7 @@ class ProcessPolicy:
         if not connection.poll(30):
             raise RuntimeError("Timed out starting the policy worker")
         try:
-            self.config, self.stand_pos, self.kp, self.kd, self.command_ranges = connection.recv()
+            self.config, self.stand_pos, self.kp, self.kd, self.command_ranges, self.command_gain = connection.recv()
         except EOFError as error:
             raise RuntimeError("Policy worker failed to start") from error
         self.pending = False

@@ -27,7 +27,7 @@ private:
     void disable();
     void send_pose(Clock::time_point now);
     void send_walk(Observation& observation, const noetix::RobotHardwareStatus& robot,
-                   const DepthImage* depth, Clock::time_point now);
+                   const DepthImage* depth);
 
     noetix::LowController& sdk_;
     PolicyRunner& runner_;

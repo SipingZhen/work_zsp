@@ -1,7 +1,7 @@
-import math
-
 import numpy as np
 import onnxruntime as ort
+
+from depth_policy import projected_gravity
 
 
 LEG_JOINTS = np.r_[4:9, 13:18]
@@ -21,11 +21,11 @@ class LowerBodyPolicy:
         import yaml
 
         with open(config, encoding="utf-8") as source:
-            cfg = yaml.safe_load(source)["user"]
+            cfg = yaml.safe_load(source)["walk"]
         control = cfg["control"]
         size = cfg["size"]
-        if (size["stack_size"], size["observations_size"], size["actions_size"]) != (5, 40, 10):
-            raise ValueError("Expected 5 × 40 lower-body observations and 10 actions")
+        if (size["stack_size"], size["observations_size"], size["actions_size"]) != (5, 39, 10):
+            raise ValueError("Expected 5 × 39 lower-body observations and 10 actions")
         if not isinstance(control["decimation"], int) or control["decimation"] < 1:
             raise ValueError("Lower-body decimation must be a positive integer")
         self.config = {"decimation": control["decimation"]}
@@ -38,25 +38,29 @@ class LowerBodyPolicy:
         self.clip_observations = float(norm["clip_scales"]["clip_observations"])
         self.clip_actions = float(norm["clip_scales"]["clip_actions"])
         axis = cfg["axis_mappings"]
-        # The legacy deployment applies the x scale and sends yaw directly.
-        self.command_ranges = np.array([[-axis["scalex"], axis["scalex"]],
-                                        [-axis["scaley"], axis["scaley"]], [-1, 1]])
+        ranges = cfg["command_ranges"]
+        self.command_gain = np.array([axis["scalex"] * self.obs_scale["lin_vel"],
+                                      axis["scaley"] * self.obs_scale["lin_vel"], self.obs_scale["ang_vel"]])
+        self.command_ranges = np.array([[ranges["min_" + name], ranges["max_" + name]]
+                                        for name in ("x", "y", "yaw")])
         parameters = (self.action_scale, self.clip_observations, self.clip_actions,
-                      *self.command_ranges.ravel(), *(self.obs_scale[key] for key in
-                      ("lin_vel", "ang_vel", "quat", "dof_pos", "dof_vel")))
-        if not np.isfinite(parameters).all() or min(self.clip_observations, self.clip_actions) <= 0:
+                      *self.command_ranges.ravel(), *self.command_gain,
+                      *(self.obs_scale[key] for key in ("lin_vel", "ang_vel", "quat", "dof_pos", "dof_vel")))
+        if (not np.isfinite(parameters).all() or min(self.clip_observations, self.clip_actions) <= 0 or
+                (self.command_ranges[:, 0] > self.command_ranges[:, 1]).any()):
             raise ValueError("Invalid lower-body scales or clipping limits")
 
         options = ort.SessionOptions()
         options.intra_op_num_threads = 2
         self.session = ort.InferenceSession(str(model), options, providers=["CPUExecutionProvider"])
         inputs, outputs = self.session.get_inputs(), self.session.get_outputs()
-        if ([(x.shape, x.type) for x in inputs] != [([1, 200], "tensor(float)")] or
+        if ([(x.shape, x.type) for x in inputs] != [([1, 195], "tensor(float)")] or
                 [(x.shape, x.type) for x in outputs] != [([1, 10], "tensor(float)")]):
-            raise ValueError("Expected a float32 [1, 200] → [1, 10] lower-body model")
+            raise ValueError("Expected a float32 [1, 195] → [1, 10] lower-body model")
         self.input_name, self.output_name = inputs[0].name, outputs[0].name
-        self.history = np.zeros((5, 40), dtype=np.float32)
+        self.history = np.zeros((5, 39), dtype=np.float32)
         self.last_action = np.zeros(10, dtype=np.float32)
+        self.first_step = True
 
     @staticmethod
     def joint_values(values):
@@ -68,30 +72,28 @@ class LowerBodyPolicy:
     def reset(self):
         self.history.fill(0)
         self.last_action.fill(0)
+        self.first_step = True
 
-    def step(self, joint_pos, joint_vel, orientation, gyro, command, elapsed):
-        norm = np.linalg.norm(orientation)
-        if not np.isfinite(norm) or norm < 1e-6:
-            raise ValueError("Invalid IMU quaternion")
-        x, y, z, w = np.asarray(orientation, dtype=np.float64) / norm
-        roll = math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y))
-        pitch = math.asin(np.clip(2 * (w * y - z * x), -1, 1))
-        phase = math.tau * elapsed / 0.64
+    def step(self, joint_pos, joint_vel, orientation, gyro, command, _depth):
         scale = self.obs_scale
         frame = np.concatenate((
-            [math.sin(phase), math.cos(phase)],
-            command * [scale["lin_vel"], scale["lin_vel"], scale["ang_vel"]],
+            np.clip(command, self.command_ranges[:, 0], self.command_ranges[:, 1]),
             np.asarray(gyro) * scale["ang_vel"],
-            np.array([roll, pitch]) * scale["quat"],
+            projected_gravity(orientation) * scale["quat"],
             (joint_pos[LEG_JOINTS] - self.stand_pos[LEG_JOINTS]) * scale["dof_pos"],
             joint_vel[LEG_JOINTS] * scale["dof_vel"],
             self.last_action,
         ))
         if not np.isfinite(frame).all():
             raise ValueError("Invalid lower-body observation")
-        self.history[:-1] = self.history[1:]
-        self.history[-1] = np.clip(frame, -self.clip_observations, self.clip_observations)
-        actions, = self.session.run([self.output_name], {self.input_name: self.history.reshape(1, 200)})
+        frame = np.clip(frame, -self.clip_observations, self.clip_observations)
+        if self.first_step:
+            self.history[:] = frame
+            self.first_step = False
+        else:
+            self.history[:-1] = self.history[1:]
+            self.history[-1] = frame
+        actions, = self.session.run([self.output_name], {self.input_name: self.history.reshape(1, 195)})
         if not np.isfinite(actions).all():
             raise ValueError("Nonfinite lower-body action")
         self.last_action[:] = np.clip(actions[0], -self.clip_actions, self.clip_actions)

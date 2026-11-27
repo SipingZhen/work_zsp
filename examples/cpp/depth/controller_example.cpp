@@ -97,7 +97,6 @@ void check_policy(PolicyRunner& runner, PolicyKind kind) {
         sample.orientation = {0.03, -0.05, 0.1, 1.0};
         sample.angular_velocity = {0.1, 0.02, -0.11};
         sample.command = runner.command(0.25, 0.1);
-        sample.elapsed = i * std::chrono::duration<double>(sample_period).count();
         for (std::size_t j = 0; j < joint_count; ++j) {
             sample.positions[j] += 0.001f * (static_cast<int>(j % 3) - 1) * static_cast<float>(1 + i % 10);
             sample.velocities[j] = 0.01f * static_cast<float>(j);
@@ -171,7 +170,7 @@ int main(int argc, char** argv) {
         }
         std::signal(SIGINT, on_signal);
         std::signal(SIGTERM, on_signal);
-        PolicyRunner runner(options.model, project / "policy/policy_user.onnx", project / "config/ning_user.yaml",
+        PolicyRunner runner(options.model, project / "policy/policy_user.onnx", project / "config/ning_walk.yaml",
                             options.threads, options.inference_frames);
         if (options.check) {
             check_dds();

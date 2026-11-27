@@ -1,6 +1,6 @@
 # Noetix N2 深度步态部署代码说明
 
-`nano_perc_5propri_5depth` 分支的深度步态入口是 `examples/py/test_policy.py`。部署主机接收机器人状态和 RealSense 深度图，用 `policy/n2_depth.onnx` 计算 18 个关节的位置目标，再通过当前 N2 SDK 发送命令。仓库也提供高层遥控、固定关节指令和使用 `policy_user.onnx` 的 C++ 步态示例。
+Python 步态入口是 `examples/py/test_policy.py`。部署主机接收机器人状态和 RealSense 深度图，用 `policy/n2_depth.onnx` 计算 18 个关节的位置目标，再通过当前 N2 SDK 发送命令。`policy_user.onnx` 提供从 `him_n2_sim` 移植的下肢步态。仓库也提供高层遥控、固定关节指令和使用 `policy_user_legacy.onnx` 的旧 C++ 步态示例。
 
 ## 目录和入口
 
@@ -19,7 +19,7 @@
 | `examples/py/*.pyi` | 为 IDE 和类型检查工具描述 Python SDK 接口。 |
 | `examples/cpp/` | `example_high.cpp` 演示高层遥控。`example_low.cpp` 演示仅使用关节和 IMU 的 C++ 步态。 |
 | `config/` | DDS 网络 XML 和 C++ 步态参数 `ning_user.yaml`。 |
-| `policy/` | 深度策略 `n2_depth.onnx` 与 C++ 步态策略 `policy_user.onnx`。 |
+| `policy/` | 深度策略 `n2_depth.onnx`、下肢策略 `policy_user.onnx` 和旧 C++ 示例模型 `policy_user_legacy.onnx`。 |
 | `include/` | 控制器接口、硬件状态和命令结构、遥控器接口以及旋转计算。 |
 | `pybind/` | 导出 Python 可用的 C++ SDK 接口。 |
 | `lib/{aarch64,x86_64}/` | 两套预编译 `libnoetix_n2_sdk.a`，提供控制器和驱动实现。 |
@@ -39,14 +39,14 @@ flowchart LR
 
 ### 启动和控制循环
 
-`main()` 从仓库根目录的 `build/` 导入 `lowcontrol_py`，加载两套 ONNX，再尝试启动相机并初始化 `LowController`。`UserController.on_status()` 接收 `RobotHardwareStatus`，将状态和接收时间一起保存。实机使用单调时钟，仿真使用模拟时钟。`process()` 使用该状态处理遥控、选择策略并发送关节命令。主循环的目标周期是 `2 ms`，深度策略每 10 个控制周期推理一次，下肢策略按当前 `ning_user.yaml` 每 5 个控制周期推理一次。两次推理之间复用上一组目标。[Python 部署入口](../examples/py/test_policy.py) · [共用控制器](../examples/py/user_controller.py)
+`main()` 从仓库根目录的 `build/` 导入 `lowcontrol_py`，加载两套 ONNX，再尝试启动相机并初始化 `LowController`。`UserController.on_status()` 接收 `RobotHardwareStatus`，将状态和接收时间一起保存。实机使用单调时钟，仿真使用模拟时钟。`process()` 使用该状态处理遥控、选择策略并发送关节命令。主循环的目标周期是 `2 ms`，两套策略均每 10 个控制周期推理一次。两次推理之间复用上一组目标。[Python 部署入口](../examples/py/test_policy.py) · [共用控制器](../examples/py/user_controller.py)
 
 | 模式 | 代码行为 |
 | --- | --- |
 | `DEFAULT` | 初始模式。状态回调开始提供数据后，默认模式发送 `kp = 0`、`kd = 0.1` 的低阻尼命令。 |
 | `LIE` | 从进入模式时的位置起，用约 2 秒过渡到全零目标角。 |
 | `STAND` | 用约 2 秒过渡到模型元数据给出的默认关节角。站立和趴下过渡采用 `UserController` 中定义的 `pose_kp` 和 `pose_kd`。 |
-| `USERWALK` | 进入或切换策略时重置历史。深度策略使用模型元数据，下肢策略使用 `ning_user.yaml`，等待首个新结果期间沿用上一组关节目标。 |
+| `USERWALK` | 进入或切换策略时重置历史。深度策略使用模型元数据，下肢策略使用 `ning_walk.yaml`，等待首个新结果期间沿用上一组关节目标。 |
 
 按键 `9` 在默认模式与受控模式之间切换，启用后先进入 `LIE`。`2 + 10` 从趴下或步态切到站立。站稳后或在步态中，`2 + 5` 选择深度策略，`2 + 6` 选择下肢策略。步态中按 `11` 回到站立。纵向指令取自 `axes[1]`，偏航取自 `axes[0]`，横向置零。深度模型限制前向速度指令在 `0–1 m/s`、偏航角速度指令在 `−0.6–0.6 rad/s`。
 
@@ -93,7 +93,7 @@ flowchart LR
 
 ## C++ 步态示例和 YAML
 
-`examples/cpp/example_low.cpp` 加载 `policy_user.onnx` 与 `ning_user.yaml` 的 `user` 段。`updateStateEstimation()` 读取腿部关节和 IMU，`computeObservation()` 将每步 40 项观测叠成 5 步历史，`computeActions()` 从 `[1, 200]` 输入得到 `[1, 10]` 的腿部动作。`handleWalkMode()` 依照 YAML 中的动作缩放、默认角和关节增益构造电机命令，手臂目标单独计算。`ning_user.yaml` 中的 `decimation: 5` 用于此 C++ 控制循环。Python 深度步态的观测、关节参数和推理周期取自 `n2_depth.onnx` 的元数据。[C++ 低层示例](../examples/cpp/example_low.cpp) · [C++ 步态配置](../config/ning_user.yaml) · [C++ 步态模型](../policy/policy_user.onnx)
+`examples/cpp/example_low.cpp` 加载 `policy_user_legacy.onnx` 与 `ning_user.yaml` 的 `user` 段。`updateStateEstimation()` 读取腿部关节和 IMU，`computeObservation()` 将每步 40 项观测叠成 5 步历史，`computeActions()` 从 `[1, 200]` 输入得到 `[1, 10]` 的腿部动作。`handleWalkMode()` 依照 YAML 中的动作缩放、默认角和关节增益构造电机命令，手臂目标单独计算。`ning_user.yaml` 中的 `decimation: 5` 用于此 C++ 控制循环。[C++ 低层示例](../examples/cpp/example_low.cpp) · [旧步态配置](../config/ning_user.yaml) · [旧步态模型](../policy/policy_user_legacy.onnx)
 
 ## 构建和启动
 

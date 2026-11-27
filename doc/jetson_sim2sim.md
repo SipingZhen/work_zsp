@@ -17,11 +17,11 @@ bash scripts/build_jetson_cpp.sh
 ~/zsp_deploy/n2-native/cpp-build/n2_depth_deploy
 ```
 
-遥控器按 SDK 逻辑键 `9` 进入 `LIE`，按 `2 + 10` 站立。站稳后或在步态中，按 `2 + 5` 选择 18 维深度策略，按 `2 + 6` 选择 10 维下肢策略。下肢策略可在相机缺席时运行，手臂保持 `ning_user.yaml` 中的默认角度。步态中按 `11` 回到站立，按 `9` 停止控制，终端按 `Ctrl+C` 退出。
+遥控器按 SDK 逻辑键 `9` 进入 `LIE`，按 `2 + 10` 站立。站稳后或在步态中，按 `2 + 5` 选择 18 维深度策略，按 `2 + 6` 选择 10 维下肢策略。`policy_user.onnx` 来自 `him_n2_sim` 的 `policy_walk.onnx`，使用 `config/ning_walk.yaml` 和 5 帧 × 39 维观测。下肢策略可在相机缺席时运行，手臂保持配置中的默认角度。步态中按 `11` 回到站立，按 `9` 停止控制，终端按 `Ctrl+C` 退出。
 
 两种策略都检查机身倾角。偏离竖直超过 `45°` 或 IMU 四元数无效时，立即进入 `DEFAULT`，关节只保留低阻尼。扶正后松开并重新按 `9` 才能恢复控制。
 
-C++ 默认使用 2 个 ONNX Runtime CPU 线程和模式 `2`。模式 `1` 同步推理，模式 `2–5` 用独立 C++ 线程推理，采样后分别约 4、6、8、10 ms 开始接收结果。等待期间每 2 ms 下发上一组关节目标。到下一次策略采样仍无结果时回到站立。深度策略每 20 ms 推理一次，下肢策略按当前 YAML 每 10 ms 推理一次。可用 `--threads` 调整推理线程数。
+C++ 默认使用 2 个 ONNX Runtime CPU 线程和模式 `2`。模式 `1` 同步推理，模式 `2–5` 用独立 C++ 线程推理，采样后分别约 4、6、8、10 ms 开始接收结果。等待期间每 2 ms 下发上一组关节目标。到下一次策略采样仍无结果时回到站立。两套策略均每 20 ms 推理一次。可用 `--threads` 调整推理线程数。
 
 其他 Linux 环境可用 CMake 的 `-DBUILD_CPP_DEPTH=ON -DBUILD_CPP_EXAMPLES=OFF -DBUILD_PYTHON_BINDINGS=OFF` 构建 `n2_depth_deploy`，并提供 Eigen3、RealSense、ONNX Runtime、nlohmann/json 和 yaml-cpp 开发文件。
 
@@ -43,4 +43,4 @@ python examples/py/sim2sim.py --joystick --joystick-device /dev/input/js0 \
 python examples/py/sim2sim.py --headless --no-joystick --terrain flat --duration 6 --vx 0.25
 ```
 
-加 `--policy legs` 可以在无手柄模式下测试下肢策略。仿真也支持 `--inference-frames 2`，可复现 4 ms 的结果接收时序。
+无手柄模式下，加 `--policy legs --vx 0.5` 可以试走下肢策略。仿真也支持 `--inference-frames 2`，可复现 4 ms 的结果接收时序。
