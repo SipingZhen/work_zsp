@@ -13,10 +13,26 @@ class RealSenseDepth(DepthSource):
         self.rs = rs
         self.camera = camera
         context = rs.context()
-        if not context.query_devices():
+        devices = context.query_devices()
+        if not devices:
             raise RuntimeError("No RealSense camera connected")
+
+        usb_info = rs.camera_info.usb_type_descriptor
+        usb3_devices = [device for device in devices
+                        if device.supports(usb_info) and device.get_info(usb_info).startswith("3.")]
+        if not usb3_devices:
+            raise RuntimeError("No RealSense camera connected over USB 3")
+        if len(usb3_devices) > 1:
+            raise RuntimeError("Multiple RealSense cameras connected over USB 3")
+        device = usb3_devices[0]
+        serial_info = rs.camera_info.serial_number
+        serial = device.get_info(serial_info) if device.supports(serial_info) else ""
+        if not serial:
+            raise RuntimeError("USB 3 RealSense camera did not report its serial number")
+
         self.pipeline = rs.pipeline(context)
         self.config = rs.config()
+        self.config.enable_device(serial)
         self.config.enable_stream(rs.stream.depth, 640, 480, rs.format.z16, fps)
         self.stop = Event()
 

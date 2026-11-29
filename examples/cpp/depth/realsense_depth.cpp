@@ -5,14 +5,39 @@
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 
 namespace n2_depth {
 
 RealSenseDepth::RealSenseDepth(const CameraIntrinsics& intrinsics, int fps) {
-    if (context_.query_devices().size() == 0) {
+    const auto devices = context_.query_devices();
+    if (devices.size() == 0) {
         throw std::runtime_error("No RealSense camera connected");
     }
+
+    rs2::device selected;
+    for (const auto& device : devices) {
+        if (!device.supports(RS2_CAMERA_INFO_USB_TYPE_DESCRIPTOR) ||
+            std::string_view(device.get_info(RS2_CAMERA_INFO_USB_TYPE_DESCRIPTOR)).substr(0, 2) != "3.") {
+            continue;
+        }
+        if (selected) {
+            throw std::runtime_error("Multiple RealSense cameras connected over USB 3");
+        }
+        selected = device;
+    }
+    if (!selected) {
+        throw std::runtime_error("No RealSense camera connected over USB 3");
+    }
+    const std::string serial = selected.supports(RS2_CAMERA_INFO_SERIAL_NUMBER)
+                                   ? selected.get_info(RS2_CAMERA_INFO_SERIAL_NUMBER) : "";
+    if (serial.empty()) {
+        throw std::runtime_error("USB 3 RealSense camera did not report its serial number");
+    }
+
     rs2::config config;
+    config.enable_device(serial);
     config.enable_stream(RS2_STREAM_DEPTH, 640, 480, RS2_FORMAT_Z16, fps);
     const auto profile = pipeline_.start(config);
     try {
@@ -37,6 +62,7 @@ RealSenseDepth::RealSenseDepth(const CameraIntrinsics& intrinsics, int fps) {
         if (!any_valid) {
             throw std::runtime_error("RealSense intrinsics do not cover the policy camera");
         }
+        std::cout << "RealSense depth camera: USB 3, serial " << serial << '\n';
         thread_ = std::thread(&RealSenseDepth::capture, this);
     } catch (...) {
         pipeline_.stop();
@@ -78,6 +104,7 @@ void RealSenseDepth::capture() {
             std::lock_guard lock(mutex_);
             latest_ = image;
             timestamp_ = Clock::now();
+            ++frames_received_;
         }
     } catch (const std::exception& error) {
         {

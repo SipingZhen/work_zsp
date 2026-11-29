@@ -1,6 +1,5 @@
-#include "user_controller.h"
+#include "robot_backend.h"
 
-#include <dds/dds.h>
 #include <yaml-cpp/yaml.h>
 
 #include <algorithm>
@@ -31,6 +30,9 @@ struct Options {
     int camera_fps = default_camera_fps;
     int inference_frames = default_inference_frames;
     bool check = false;
+#ifdef N2_HIM_X86
+    bool live = false;
+#endif
     bool help = false;
 };
 
@@ -51,6 +53,10 @@ Options parse_options(int argc, char** argv) {
             options.help = true;
         } else if (flag == "--check") {
             options.check = true;
+#ifdef N2_HIM_X86
+        } else if (flag == "--live") {
+            options.live = true;
+#endif
         } else if (flag == "--model" || flag == "--threads" || flag == "--camera-fps" ||
                    flag == "--inference-frames") {
             if (++i == argc) {
@@ -73,6 +79,10 @@ Options parse_options(int argc, char** argv) {
             throw std::invalid_argument("Unknown option: " + std::string(flag));
         }
     }
+#ifdef N2_HIM_X86
+    if (options.check && options.live) throw std::invalid_argument("Choose --check or --live");
+    options.check = !options.live;
+#endif
     return options;
 }
 
@@ -97,12 +107,14 @@ void print_target(int sample, const Joints& target) {
     std::cout << '\n';
 }
 
-void check_policy(PolicyRunner& runner, PolicyKind kind, const std::filesystem::path& model) {
+void check_policy(PolicyRunner& runner, PolicyKind kind, const std::filesystem::path& model,
+                  RealSenseDepth* camera = nullptr) {
     runner.select(kind);
     std::cout << "Checking " << model.string() << '\n';
     const auto sample_period = runner.decimation() * motor_period;
     const auto budget = runner.inference_frames() * motor_period;
     std::array<double, 100> times{};
+    bool valid_camera_depth = false;
     auto next = Clock::now();
     for (std::size_t i = 0; i < times.size(); ++i) {
         if (interrupted) {
@@ -122,6 +134,13 @@ void check_policy(PolicyRunner& runner, PolicyKind kind, const std::filesystem::
                               0.001f * static_cast<float>(j % depth_width);
         }
         std::this_thread::sleep_until(next);
+        if (camera) {
+            auto frame = camera->latest_frame();
+            if (!frame) throw std::runtime_error("RealSense frame missing during inference check");
+            sample.depth = *frame;
+            valid_camera_depth |= std::any_of(frame->begin(), frame->end(),
+                                              [](float metres) { return metres > 0; });
+        }
         const auto start = Clock::now();
         Joints target;
         if (runner.inference_frames() == 1) {
@@ -147,29 +166,15 @@ void check_policy(PolicyRunner& runner, PolicyKind kind, const std::filesystem::
             print_target(i, target);
         }
     }
+    if (camera && !valid_camera_depth) {
+        throw std::runtime_error("No positive depth in the policy camera view");
+    }
     const double budget_ms = budget.count();
     const auto over = std::count_if(times.begin(), times.end(), [budget_ms](double ms) { return ms > budget_ms; });
     std::sort(times.begin(), times.end());
     std::cout << std::fixed << std::setprecision(2) << "Mode " << runner.inference_frames()
               << ", 100 valid samples, ready P50 " << (times[49] + times[50]) / 2 << " ms, P99 "
               << times[98] << " ms, >" << budget_ms << " ms " << over << '/' << times.size() << '\n';
-}
-
-void check_dds() {
-    constexpr dds_domainid_t domain_id = 77;
-    constexpr const char* loopback =
-        "<CycloneDDS><Domain id=\"77\"><General><Interfaces><NetworkInterface name=\"lo\"/>"
-        "</Interfaces><AllowMulticast>false</AllowMulticast></General></Domain></CycloneDDS>";
-    const auto domain = dds_create_domain(domain_id, loopback);
-    if (domain < 0) {
-        throw std::runtime_error("DDS loopback domain creation failed");
-    }
-    const auto participant = dds_create_participant(domain_id, nullptr, nullptr);
-    const auto deleted = dds_delete(domain);
-    if (participant < 0 || deleted < 0) {
-        throw std::runtime_error("DDS loopback participant check failed");
-    }
-    std::cout << "DDS loopback participant: OK\n";
 }
 
 }  // namespace
@@ -183,6 +188,10 @@ int main(int argc, char** argv) {
                       << "Set the default depth model in config/deploy.yaml.\n"
                       << "Mode 1 runs synchronously. Modes 2–5 use an inference thread. Default: "
                       << default_inference_frames << ".\n";
+#ifdef N2_HIM_X86
+            std::cout << "HIM x86: default --check uses the camera and synthetic joint data. "
+                         "--live initializes EtherCAT and enables joint output.\n";
+#endif
             return 0;
         }
         std::signal(SIGINT, on_signal);
@@ -192,39 +201,43 @@ int main(int argc, char** argv) {
         PolicyRunner runner(depth_model, leg_model, project / "config/ning_walk.yaml", options.threads,
                             options.inference_frames);
         if (options.check) {
-            check_dds();
+            check_backend();
             std::cout << "ONNX Runtime " << OrtGetApiBase()->GetVersionString() << '\n';
             std::cout << "RealSense devices: " << rs2::context{}.query_devices().size() << '\n';
-            check_policy(runner, PolicyKind::depth, depth_model);
+            std::unique_ptr<RealSenseDepth> check_camera;
+#ifdef N2_HIM_X86
+            check_camera = std::make_unique<RealSenseDepth>(runner.policy().camera(), options.camera_fps);
+            const auto timeout = Clock::now() + std::chrono::seconds(5);
+            while (!check_camera->latest_frame() && Clock::now() < timeout && !interrupted) {
+                std::this_thread::sleep_for(motor_period);
+            }
+            const auto start_count = check_camera->frames_received();
+            const auto start = Clock::now();
+#endif
+            check_policy(runner, PolicyKind::depth, depth_model, check_camera.get());
             if (!interrupted) {
                 check_policy(runner, PolicyKind::legs, leg_model);
             }
+#ifdef N2_HIM_X86
+            const auto count = check_camera->frames_received() - start_count;
+            std::cout << "Depth stream: " << count << " frames, "
+                      << count / std::chrono::duration<double>(Clock::now() - start).count()
+                      << " FPS at 640x480 Z16\n";
+            if (!interrupted) check_him_replay(runner, *check_camera);
+#endif
             return interrupted ? 130 : 0;
         }
 
         std::cout << "Depth model: " << depth_model.string() << std::endl;
-        const auto dds_config = "file://" + (project / "config/dds.xml").string();
-        if (::setenv("CYCLONEDDS_URI", dds_config.c_str(), 0) != 0) {
-            throw std::runtime_error("Unable to set CYCLONEDDS_URI");
-        }
         std::unique_ptr<RealSenseDepth> camera;
         try {
             camera = std::make_unique<RealSenseDepth>(runner.policy().camera(), options.camera_fps);
         } catch (const std::exception& error) {
             std::cerr << "Depth policy unavailable: " << error.what() << '\n';
         }
-        auto& sdk = *noetix::LowController::Instance();
-        std::cout << "Waiting for the N2 DDS peer" << std::endl;
-        if (!sdk.init()) {
-            throw std::runtime_error("LowController initialization failed");
-        }
-        UserController controller(sdk, runner, camera.get());
-        auto deadline = Clock::now();
-        while (!interrupted) {
-            controller.process();
-            deadline = std::max(deadline + motor_period, Clock::now());
-            std::this_thread::sleep_until(deadline);
-        }
+        if (interrupted) return 130;
+        UserController controller(runner, camera.get());
+        run_robot(controller, interrupted);
     } catch (const std::exception& error) {
         std::cerr << "n2_depth_deploy: " << error.what() << '\n';
         return 1;

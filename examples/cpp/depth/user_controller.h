@@ -2,38 +2,41 @@
 
 #include "realsense_depth.h"
 
-#include <functional>
-
-#include "lowcontroller.h"
-
 namespace n2_depth {
+
+inline constexpr auto status_timeout = std::chrono::milliseconds(200);
+
+// Both SDKs use left arm, left leg, right arm, right leg and xyzw quaternions.
+struct RobotSample {
+    Clock::time_point time;
+    Observation observation{};
+    std::array<double, 2> axes{};
+    std::array<int, 14> buttons{};
+    bool connected = true;
+};
+
+struct JointTarget {
+    double pos = 0, kp = 0, kd = 0.1;
+};
+using JointTargets = std::array<JointTarget, joint_count>;
 
 class UserController {
 public:
-    UserController(noetix::LowController& sdk, PolicyRunner& runner, RealSenseDepth* camera);
-    ~UserController();
+    UserController(PolicyRunner& runner, RealSenseDepth* camera)
+        : runner_(runner), camera_(camera) {}
 
-    void process();
+    const JointTargets& process(const RobotSample& sample, Clock::time_point now);
 
 private:
     enum class Mode { fallback, lie, stand, walk };
-    struct Status {
-        Clock::time_point time;
-        noetix::RobotHardwareStatus robot;
-    };
-
     void set_mode(Mode mode, const Joints& positions, Clock::time_point now,
                   PolicyKind policy = PolicyKind::depth);
-    void disable();
     void send_pose(Clock::time_point now);
-    void send_walk(Observation& observation, const noetix::RobotHardwareStatus& robot,
-                   const DepthImage* depth);
+    void send_walk(Observation& observation, const DepthImage* depth);
 
-    noetix::LowController& sdk_;
     PolicyRunner& runner_;
     RealSenseDepth* camera_;
-    std::shared_ptr<noetix::DataBuffer<Status>> status_;
-    std::array<noetix::MotorCmd, joint_count> commands_{};
+    JointTargets commands_{};
     std::array<bool, 14> buttons_{};
     Mode mode_ = Mode::fallback;
     bool fall_latched_ = false;

@@ -1,7 +1,11 @@
 # noetix_sdk_n2
 noetix robot N2 sdk.
 
-### Prebuild environment
+### Onboard x86 deployment (per_55)
+
+The N2 x86 controller uses the HIM EtherCAT backend. For the board build, camera and inference check, and live entry point, see the [x86 SSH guide](doc/x86板SSH运行指南.md).
+
+### Prebuild environment for the DDS SDK
 * OS  (Ubuntu 22.04 LTS)
 * CPU  (aarch64 and x86_64)
 * Compiler  (gcc version 11.4.0)
@@ -41,6 +45,8 @@ On the configured Jetson Xavier NX, run the offline check with `--check`. When t
 For wiring, network checks, and gamepad controls, see the [Jetson deployment guide](doc/部署指南.md). For desktop simulation, see [MuJoCo sim2sim](doc/jetson_sim2sim.md).
 
 The depth controller reads its model path from `config/deploy.yaml` and uses the network interface and peer in `config/dds.xml`. Set `CYCLONEDDS_URI` to use a different DDS configuration. The default RealSense stream is `640×480 Z16` at 60 fps. Use `--camera-fps` if your camera requires another rate.
+
+The controller binds the depth stream by serial number when exactly one RealSense camera is connected over USB 3. Cameras connected over USB 2 can stay connected. If multiple cameras are connected over USB 3, only connect the policy camera over USB 3 before starting the depth controller.
 
 The policy expects the physical camera to match the mounting pose in the ONNX metadata. The controller samples the latest frame at each 50 Hz policy step, using the RealSense intrinsics to map it to the trained `16×24` view. Depth stays in metres through the ONNX input. [RealSense projection and depth units](https://dev.realsenseai.com/docs/projection-in-realsense-sdk-2-0/)
 

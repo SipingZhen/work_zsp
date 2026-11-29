@@ -24,6 +24,11 @@ from sim_remote import EVENT, LinuxJoystick, button_binding
 from user_controller import MOTOR_PERIOD, STAND_DURATION, WorkMode
 
 
+def realsense_device(usb_type, serial):
+    info = {"usb_type_descriptor": usb_type, "serial_number": serial}
+    return SimpleNamespace(supports=info.__contains__, get_info=info.__getitem__)
+
+
 class DepthSimulationTests(unittest.TestCase):
     def test_window_uses_the_configured_depth_policy(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -342,17 +347,21 @@ class DepthSimulationTests(unittest.TestCase):
             as_video_stream_profile=lambda: SimpleNamespace(get_intrinsics=lambda: intrinsics),
         ))
         stream = []
+        selected_devices = []
         stopped = threading.Event()
 
         def next_frame(_):
             time.sleep(0.001)
             return True, SimpleNamespace(get_depth_frame=lambda: frame)
 
+        devices = [realsense_device("2.1", "onboard"), realsense_device("3.2", "depth")]
         fake_sdk = SimpleNamespace(
-            context=lambda: SimpleNamespace(query_devices=lambda: [object()]),
-            config=lambda: SimpleNamespace(enable_stream=lambda *args: stream.append(args)),
+            context=lambda: SimpleNamespace(query_devices=lambda: devices),
+            config=lambda: SimpleNamespace(enable_device=selected_devices.append,
+                                           enable_stream=lambda *args: stream.append(args)),
             pipeline=lambda _: SimpleNamespace(start=lambda _: profile, stop=stopped.set,
                                               try_wait_for_frames=next_frame),
+            camera_info=SimpleNamespace(usb_type_descriptor="usb_type_descriptor", serial_number="serial_number"),
             stream=SimpleNamespace(depth="depth"), format=SimpleNamespace(z16="z16"),
             rs2_project_point_to_pixel=lambda _, ray: ray[:2],
         )
@@ -369,5 +378,22 @@ class DepthSimulationTests(unittest.TestCase):
             with patch.object(camera, "publish", side_effect=notify), camera:
                 self.assertTrue(published.wait(timeout=1))
                 np.testing.assert_allclose(camera.latest_frame(), [[.2, .4, 0.], [0., .8, 0.]])
+        self.assertEqual(selected_devices, ["depth"])
         self.assertEqual(stream, [("depth", 640, 480, "z16", 90)])
         self.assertTrue(stopped.is_set())
+
+    def test_realsense_requires_a_single_usb3_camera(self):
+        fake_sdk = SimpleNamespace(
+            camera_info=SimpleNamespace(usb_type_descriptor="usb_type_descriptor", serial_number="serial_number"),
+            pipeline=Mock(),
+        )
+        for devices, error in (
+            ([realsense_device("2.1", "onboard")], "No RealSense camera connected over USB 3"),
+            ([realsense_device("3.0", "first"), realsense_device("3.2", "second")],
+             "Multiple RealSense cameras connected over USB 3"),
+        ):
+            with self.subTest(error=error), patch.dict(sys.modules, {"pyrealsense2": fake_sdk}):
+                fake_sdk.context = lambda: SimpleNamespace(query_devices=lambda: devices)
+                with self.assertRaisesRegex(RuntimeError, error):
+                    RealSenseDepth({}, 60)
+        fake_sdk.pipeline.assert_not_called()

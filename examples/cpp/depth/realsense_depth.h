@@ -14,6 +14,7 @@ public:
     ~RealSenseDepth();
 
     std::optional<DepthImage> latest_frame();
+    uint64_t frames_received() const { return frames_received_.load(); }
 
 private:
     void capture();
@@ -21,6 +22,7 @@ private:
     rs2::context context_;
     rs2::pipeline pipeline_{context_};
     std::array<std::array<int, 2>, depth_width * depth_height> pixels_{};
+    std::atomic<uint64_t> frames_received_{0};
     std::mutex mutex_;
     std::optional<DepthImage> latest_;
     Clock::time_point timestamp_{};

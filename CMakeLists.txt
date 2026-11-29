@@ -12,6 +12,16 @@
 cmake_minimum_required(VERSION 3.16)
 project(ddstest LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
+option(N2_HIM_X86 "Build the onboard HIM/EtherCAT depth controller for x86-64" OFF)
+if(N2_HIM_X86)
+    if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+        message(FATAL_ERROR "The bundled HIM control libraries require x86-64")
+    endif()
+    find_package(Eigen3 REQUIRED)
+    add_subdirectory(examples/cpp/depth)
+    return()
+endif()
+
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -std=c++17")
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -flto=auto")
 # 找到 Python3 的库文件路径

@@ -8,32 +8,10 @@
 namespace n2_depth {
 namespace {
 
-constexpr auto status_timeout = std::chrono::milliseconds(200);
 constexpr auto pose_duration = std::chrono::seconds(2);
 constexpr float fall_gravity_limit = -0.70710678f;
 
 }  // namespace
-
-UserController::UserController(noetix::LowController& sdk, PolicyRunner& runner, RealSenseDepth* camera)
-    : sdk_(sdk), runner_(runner), camera_(camera),
-      status_(std::make_shared<noetix::DataBuffer<Status>>()) {
-    for (std::size_t i = 0; i < commands_.size(); ++i) {
-        commands_[i].motor_id = i;
-    }
-    sdk_.subscribe_robot_hardware_status([status = status_](const noetix::RobotHardwareStatus& robot) {
-        status->SetData({Clock::now(), robot});
-    });
-}
-
-UserController::~UserController() {
-    if (status_->GetData()) {
-        try {
-            disable();
-        } catch (const std::exception& error) {
-            std::cerr << "Failed to send default damping on exit: " << error.what() << '\n';
-        }
-    }
-}
 
 void UserController::set_mode(Mode mode, const Joints& positions, Clock::time_point now, PolicyKind policy) {
     const bool was_walking = mode_ == Mode::walk;
@@ -59,14 +37,6 @@ void UserController::set_mode(Mode mode, const Joints& positions, Clock::time_po
     std::cout << names[static_cast<std::size_t>(mode)] << std::endl;
 }
 
-void UserController::disable() {
-    for (auto& command : commands_) {
-        command.pos = command.kp = 0;
-        command.kd = 0.1;
-    }
-    sdk_.set_joint(commands_);
-}
-
 void UserController::send_pose(Clock::time_point now) {
     const float progress = std::min(std::chrono::duration<float>(now - mode_start_).count() /
                                     pose_duration.count(), 1.0f);
@@ -78,11 +48,9 @@ void UserController::send_pose(Clock::time_point now) {
         commands_[i].kp = arm ? 20.0 : 50.0;
         commands_[i].kd = arm ? 0.1 : 1.0;
     }
-    sdk_.set_joint(commands_);
 }
 
-void UserController::send_walk(Observation& observation, const noetix::RobotHardwareStatus& robot,
-                               const DepthImage* depth) {
+void UserController::send_walk(Observation& observation, const DepthImage* depth) {
     const int frames = runner_.inference_frames();
     if (frames > 1 && (policy_tick_ == 0 || policy_tick_ >= frames)) {
         if (const auto target = runner_.poll()) {
@@ -92,11 +60,6 @@ void UserController::send_walk(Observation& observation, const noetix::RobotHard
         }
     }
     if (policy_tick_ == 0) {
-        for (std::size_t i = 0; i < joint_count; ++i) {
-            observation.velocities[i] = robot.motor_data[i].vel;
-        }
-        std::copy_n(robot.imu_data.angular_vel, 3, observation.angular_velocity.begin());
-        observation.command = runner_.command(robot.remote_data.axes[1], robot.remote_data.axes[0]);
         if (depth) {
             observation.depth = *depth;
         }
@@ -113,34 +76,26 @@ void UserController::send_walk(Observation& observation, const noetix::RobotHard
         commands_[i].kp = walk_kp_[i];
         commands_[i].kd = walk_kd_[i];
     }
-    sdk_.set_joint(commands_);
     policy_tick_ = (policy_tick_ + 1) % runner_.decimation();
 }
 
-void UserController::process() {
-    const auto snapshot = status_->GetData();
-    if (!snapshot) {
-        return;
-    }
-    const auto now = Clock::now();
-    if (now - snapshot->time > status_timeout) {
+const JointTargets& UserController::process(const RobotSample& sample, Clock::time_point now) {
+    if (!sample.connected || now - sample.time > status_timeout) {
         if (mode_ != Mode::fallback) {
-            std::cerr << "Robot status timed out\n";
+            std::cerr << "Robot status disconnected or timed out\n";
             set_mode(Mode::fallback, {}, now);
         }
-        disable();
-        return;
+        commands_ = {};
+        return commands_;
     }
 
-    const auto& robot = snapshot->robot;
     std::array<bool, 14> pressed{};
     for (std::size_t i = 0; i < buttons_.size(); ++i) {
-        const bool current = robot.remote_data.button[i] == 1;
+        const bool current = sample.buttons[i] == 1;
         pressed[i] = current && !buttons_[i];
         buttons_[i] = current;
     }
-    Observation observation{};
-    std::copy_n(robot.imu_data.ori, 4, observation.orientation.begin());
+    Observation observation = sample.observation;
     try {
         if (projected_gravity(observation.orientation)[2] > fall_gravity_limit) {
             throw std::runtime_error("Fall protection: tilt exceeds 45 degrees");
@@ -151,18 +106,17 @@ void UserController::process() {
             std::cerr << error.what() << '\n';
             set_mode(Mode::fallback, {}, now);
         }
-        disable();
-        return;
+        commands_ = {};
+        return commands_;
     }
     for (std::size_t i = 0; i < joint_count; ++i) {
-        observation.positions[i] = robot.motor_data[i].pos;
         if (!std::isfinite(observation.positions[i])) {
             if (mode_ != Mode::fallback) {
                 std::cerr << "Invalid joint position\n";
                 set_mode(Mode::fallback, {}, now);
             }
-            disable();
-            return;
+            commands_ = {};
+            return commands_;
         }
     }
 
@@ -196,8 +150,9 @@ void UserController::process() {
             if (needs_depth && !depth) {
                 throw std::runtime_error("RealSense depth timed out");
             }
-            send_walk(observation, robot, depth ? &*depth : nullptr);
-            return;
+            observation.command = runner_.command(sample.axes[1], sample.axes[0]);
+            send_walk(observation, depth ? &*depth : nullptr);
+            return commands_;
         } catch (const std::exception& error) {
             std::cerr << error.what() << '\n';
             set_mode(Mode::stand, observation.positions, now);
@@ -205,10 +160,11 @@ void UserController::process() {
     }
 
     if (mode_ == Mode::fallback) {
-        disable();
+        commands_ = {};
     } else {
         send_pose(now);
     }
+    return commands_;
 }
 
 }  // namespace n2_depth
