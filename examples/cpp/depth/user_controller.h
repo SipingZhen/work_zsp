@@ -2,6 +2,8 @@
 
 #include "realsense_depth.h"
 
+#include <cstdint>
+
 namespace n2_depth {
 
 inline constexpr auto status_timeout = std::chrono::milliseconds(200);
@@ -20,12 +22,15 @@ struct JointTarget {
 };
 using JointTargets = std::array<JointTarget, joint_count>;
 
+enum class InputBlock : std::uint8_t { none, robot_status, imu_invalid, tilt, joint_position, fall_latched };
+
 class UserController {
 public:
     UserController(PolicyRunner& runner, RealSenseDepth* camera)
         : runner_(runner), camera_(camera) {}
 
     const JointTargets& process(const RobotSample& sample, Clock::time_point now);
+    InputBlock input_block() const { return input_block_; }
 
 private:
     enum class Mode { fallback, lie, stand, walk };
@@ -39,6 +44,7 @@ private:
     JointTargets commands_{};
     std::array<bool, 14> buttons_{};
     Mode mode_ = Mode::fallback;
+    InputBlock input_block_ = InputBlock::none;
     bool fall_latched_ = false;
     Clock::time_point mode_start_{};
     Joints start_positions_{}, walk_target_{};

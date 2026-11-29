@@ -80,7 +80,9 @@ void UserController::send_walk(Observation& observation, const DepthImage* depth
 }
 
 const JointTargets& UserController::process(const RobotSample& sample, Clock::time_point now) {
+    input_block_ = InputBlock::none;
     if (!sample.connected || now - sample.time > status_timeout) {
+        input_block_ = InputBlock::robot_status;
         if (mode_ != Mode::fallback) {
             std::cerr << "Robot status disconnected or timed out\n";
             set_mode(Mode::fallback, {}, now);
@@ -98,9 +100,13 @@ const JointTargets& UserController::process(const RobotSample& sample, Clock::ti
     Observation observation = sample.observation;
     try {
         if (projected_gravity(observation.orientation)[2] > fall_gravity_limit) {
+            input_block_ = InputBlock::tilt;
             throw std::runtime_error("Fall protection: tilt exceeds 45 degrees");
         }
     } catch (const std::exception& error) {
+        if (input_block_ != InputBlock::tilt) {
+            input_block_ = InputBlock::imu_invalid;
+        }
         fall_latched_ = true;
         if (mode_ != Mode::fallback) {
             std::cerr << error.what() << '\n';
@@ -111,6 +117,7 @@ const JointTargets& UserController::process(const RobotSample& sample, Clock::ti
     }
     for (std::size_t i = 0; i < joint_count; ++i) {
         if (!std::isfinite(observation.positions[i])) {
+            input_block_ = InputBlock::joint_position;
             if (mode_ != Mode::fallback) {
                 std::cerr << "Invalid joint position\n";
                 set_mode(Mode::fallback, {}, now);
@@ -141,6 +148,9 @@ const JointTargets& UserController::process(const RobotSample& sample, Clock::ti
         } else {
             set_mode(Mode::walk, observation.positions, now, requested);
         }
+    }
+    if (mode_ == Mode::fallback && fall_latched_) {
+        input_block_ = InputBlock::fall_latched;
     }
 
     if (mode_ == Mode::walk) {
