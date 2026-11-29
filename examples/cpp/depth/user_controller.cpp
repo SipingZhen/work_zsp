@@ -53,7 +53,7 @@ void UserController::set_mode(Mode mode, const Joints& positions, Clock::time_po
                 walk_kd_[i] = static_cast<float>(commands_[i].kd);
             }
         }
-        std::cout << "Policy: " << (policy == PolicyKind::depth ? "n2_depth.onnx" : "policy_user.onnx") << '\n';
+        std::cout << "Policy: " << (policy == PolicyKind::depth ? "depth" : "legs") << '\n';
     }
     constexpr std::array<const char*, 4> names = {"DEFAULT", "LIE", "STAND", "USERWALK"};
     std::cout << names[static_cast<std::size_t>(mode)] << std::endl;

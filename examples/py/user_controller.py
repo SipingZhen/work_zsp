@@ -67,8 +67,8 @@ class UserController:
             if not was_walking:
                 self.walk_target = self.policy.stand_pos
                 self.walk_gains = self.pose_kp, self.pose_kd
-            model = "n2_depth.onnx" if self.active_policy is self.policy else "policy_user.onnx"
-            print(f"Policy: {model}", flush=True)
+            kind = "depth" if self.active_policy is self.policy else "legs"
+            print(f"Policy: {kind}", flush=True)
         print(mode.name, flush=True)
 
     def send_targets(self, target, kp, kd):

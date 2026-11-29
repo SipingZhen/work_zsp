@@ -1,10 +1,12 @@
 # Jetson Orin Nano Super 深度步态 GPU 部署
 
-N2 的 `test_policy.py` 默认在 Jetson 上用 ONNX Runtime 双线程 CPU 推理 `policy/n2_depth.onnx`。可以保留模型，在 ONNX Runtime 中启用 CUDA 或 TensorRT。策略目标频率为 50 Hz，关节控制目标频率为 500 Hz。当前推理在关节控制循环里同步执行，所以选后端时重点看推理和下发的尾部延迟。 [推理实现](../examples/py/depth_policy.py) · [控制循环](../examples/py/user_controller.py) · [实机部署](deployment.md)
+本文记录面向 Orin Nano Super 的 Python GPU 推理试验方案。当前 Xavier NX 实机的 C++ 启动命令见[部署指南](部署指南.md)。
+
+N2 的 `test_policy.py` 默认在 Jetson 上用 ONNX Runtime 双线程 CPU 推理 `policy/n2_depth.onnx`。可以保留模型，在 ONNX Runtime 中启用 CUDA 或 TensorRT。策略目标频率为 50 Hz，关节控制目标频率为 500 Hz。同步推理在关节控制循环里执行，所以选后端时重点看推理和下发的尾部延迟。 [推理实现](../examples/py/depth_policy.py) · [控制循环](../examples/py/user_controller.py)
 
 ## 1. 确认 JetPack 环境
 
-在 Jetson 上，从仓库根目录执行以下命令。激活用于实机部署的 Python 环境，让 `lowcontrol_py`、`pyrealsense2` 和 ONNX Runtime 使用同一个解释器。 [项目构建步骤](../README.md#n2-depth-policy)
+在 Jetson 上，从仓库根目录执行以下命令。激活用于实机部署的 Python 环境，让 `lowcontrol_py`、`pyrealsense2` 和 ONNX Runtime 使用同一个解释器。 [Python SDK 构建步骤](../README.md#python-sdk-binding)
 
 ```bash
 uname -m

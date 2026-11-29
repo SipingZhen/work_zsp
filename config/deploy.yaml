@@ -1,0 +1,2 @@
+# Relative paths are resolved from the project root.
+depth_model: policy/n2_depth210.onnx

@@ -18,13 +18,29 @@ from lower_body_policy import LEG_JOINTS, LowerBodyPolicy
 from realsense_depth import RealSenseDepth
 from sim2sim import (
     ATTENTION_POLICY_PATH, DEFAULT_BASE_HEIGHT, DEFAULT_XML, LOWER_BODY_CONFIG, LOWER_BODY_POLICY_PATH, POLICY_PATH,
-    MujocoDepth, MujocoRobot, draw_depth_points, load_model,
+    MujocoDepth, MujocoRobot, depth_policy_path, draw_depth_points, load_model,
 )
 from sim_remote import EVENT, LinuxJoystick, button_binding
 from user_controller import MOTOR_PERIOD, STAND_DURATION, WorkMode
 
 
 class DepthSimulationTests(unittest.TestCase):
+    def test_window_uses_the_configured_depth_policy(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config = Path(temp) / "deploy.yaml"
+            config.write_text("depth_model: policy/n2_depth.onnx\n", encoding="utf-8")
+            self.assertEqual(depth_policy_path(config, show_attention=True), ATTENTION_POLICY_PATH)
+            self.assertEqual(depth_policy_path(config, show_attention=False), POLICY_PATH)
+
+            config.write_text("depth_model: policy/custom model.onnx\n", encoding="utf-8")
+            custom = POLICY_PATH.with_name("custom model.onnx")
+            self.assertEqual(depth_policy_path(config, show_attention=True), custom)
+            self.assertEqual(depth_policy_path(config, show_attention=False), custom)
+
+            absolute = Path(temp) / "absolute.onnx"
+            config.write_text(f"depth_model: {absolute}\n", encoding="utf-8")
+            self.assertEqual(depth_policy_path(config, show_attention=True), absolute)
+
     def test_async_policy_holds_targets_and_uses_sampled_depth(self):
         for frames in range(2, 6):
             with self.subTest(frames=frames):
@@ -111,23 +127,35 @@ class DepthSimulationTests(unittest.TestCase):
         data = mujoco.MjData(model)
         mujoco.mj_forward(model, data)
         slope = math.tan(math.radians(20))
-        ramp_end = 5.2 + 1.0 / slope
-        for x, expected in (
-            (1.55, 0.10), (4.399, 1.0), (4.401, 1.0), (4.8, 1.0),
-            (5.199, 1.0), (5.201, 1.0 - 0.001 * slope),
-            (6.2, 1.0 - slope), (ramp_end - 0.001, 0.001 * slope), (ramp_end + 0.001, 0.0),
-        ):
-            with self.subTest(x=x):
-                distance = mujoco.mj_ray(model, data, np.array([x, 0., 3.]), np.array([0., 0., -1.]),
-                                         None, True, -1, np.empty(1, dtype=np.int32), None)
-                self.assertAlmostEqual(3.0 - distance, expected, places=6)
 
-        for x, expected in ((1.55, 0.10), (4.8, 1.0), (6.2, 1.0 - slope)):
-            for y, height in ((-0.81, 0.0), (-0.79, expected), (0.79, expected), (0.81, 0.0)):
-                with self.subTest(x=x, y=y):
-                    distance = mujoco.mj_ray(model, data, np.array([x, y, 3.]), np.array([0., 0., -1.]),
-                                             None, True, -1, np.empty(1, dtype=np.int32), None)
-                    self.assertAlmostEqual(3.0 - distance, height, places=6)
+        def surface_height(x, y):
+            distance = mujoco.mj_ray(model, data, np.array([x, y, 3.]), np.array([0., 0., -1.]),
+                                     None, True, -1, np.empty(1, dtype=np.int32), None)
+            return 3.0 - distance
+
+        for tread, center_y, suffix in ((0.20, 0.0, ""), (0.30, 2.0, "_30cm")):
+            first_edge = 1.4 + tread
+            stair_end = 1.4 + 10 * tread
+            ramp_start = stair_end + 0.8
+            ramp_end = ramp_start + 1.0 / slope
+            for i in range(1, 11):
+                with self.subTest(tread=tread, stair=i):
+                    stair = model.geom(f"stair_{i}{suffix}")
+                    self.assertAlmostEqual(2 * stair.size[0], tread)
+                    self.assertAlmostEqual(stair.pos[1], center_y)
+            for x, expected in (
+                (first_edge - 0.001, 0.10), (first_edge + 0.001, 0.20),
+                (stair_end - 0.001, 1.0), (stair_end + 0.001, 1.0),
+                (ramp_start - 0.001, 1.0), (ramp_start + 0.001, 1.0 - 0.001 * slope),
+                (ramp_end - 0.001, 0.001 * slope), (ramp_end + 0.001, 0.0),
+            ):
+                with self.subTest(tread=tread, x=x):
+                    self.assertAlmostEqual(surface_height(x, center_y), expected, places=6)
+
+            for x, expected in ((1.5, 0.10), (stair_end + 0.4, 1.0), (ramp_start + 1.0, 1.0 - slope)):
+                for offset, height in ((-0.81, 0.0), (-0.79, expected), (0.79, expected), (0.81, 0.0)):
+                    with self.subTest(tread=tread, x=x, y=center_y + offset):
+                        self.assertAlmostEqual(surface_height(x, center_y + offset), height, places=6)
 
     def test_gamepad_events_drive_the_deployment_controller(self):
         policy = DepthPolicy(POLICY_PATH)

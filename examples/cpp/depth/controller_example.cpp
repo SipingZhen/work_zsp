@@ -1,6 +1,7 @@
 #include "user_controller.h"
 
 #include <dds/dds.h>
+#include <yaml-cpp/yaml.h>
 
 #include <algorithm>
 #include <charconv>
@@ -8,6 +9,7 @@
 #include <cstdlib>
 #include <iomanip>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -18,14 +20,15 @@ using namespace n2_depth;
 
 const auto project = std::filesystem::path(N2_PROJECT_ROOT);
 constexpr int default_inference_frames = 2;
+constexpr int default_camera_fps = 60;
 volatile std::sig_atomic_t interrupted = 0;
 
 void on_signal(int) { interrupted = 1; }
 
 struct Options {
-    std::filesystem::path model = project / "policy/n2_depth.onnx";
+    std::optional<std::filesystem::path> model;
     int threads = 2;
-    int camera_fps = 90;
+    int camera_fps = default_camera_fps;
     int inference_frames = default_inference_frames;
     bool check = false;
     bool help = false;
@@ -73,6 +76,19 @@ Options parse_options(int argc, char** argv) {
     return options;
 }
 
+std::filesystem::path depth_model_path(const Options& options) {
+    if (options.model) {
+        return *options.model;
+    }
+    const auto config_path = project / "config/deploy.yaml";
+    const auto config = YAML::LoadFile(config_path.string());
+    const auto model = config["depth_model"];
+    if (!model || !model.IsScalar() || model.Scalar().empty()) {
+        throw std::runtime_error("Set depth_model to a non-empty path in " + config_path.string());
+    }
+    return project / model.Scalar();
+}
+
 void print_target(int sample, const Joints& target) {
     std::cout << "Sample " << sample << " targets:";
     for (const float position : target) {
@@ -81,9 +97,9 @@ void print_target(int sample, const Joints& target) {
     std::cout << '\n';
 }
 
-void check_policy(PolicyRunner& runner, PolicyKind kind) {
+void check_policy(PolicyRunner& runner, PolicyKind kind, const std::filesystem::path& model) {
     runner.select(kind);
-    std::cout << "Checking " << (kind == PolicyKind::depth ? "n2_depth.onnx" : "policy_user.onnx") << '\n';
+    std::cout << "Checking " << model.string() << '\n';
     const auto sample_period = runner.decimation() * motor_period;
     const auto budget = runner.inference_frames() * motor_period;
     std::array<double, 100> times{};
@@ -162,27 +178,31 @@ int main(int argc, char** argv) {
     try {
         const auto options = parse_options(argc, argv);
         if (options.help) {
-            std::cout << "Usage: n2_depth_deploy [--check] [--model PATH] [--camera-fps 90] "
-                         "[--threads 2] [--inference-frames 1..5]\n"
-                         "Mode 1 runs synchronously. Modes 2–5 use an inference thread. Default: "
+            std::cout << "Usage: n2_depth_deploy [--check] [--model PATH] [--camera-fps "
+                      << default_camera_fps << "] [--threads 2] [--inference-frames 1..5]\n"
+                      << "Set the default depth model in config/deploy.yaml.\n"
+                      << "Mode 1 runs synchronously. Modes 2–5 use an inference thread. Default: "
                       << default_inference_frames << ".\n";
             return 0;
         }
         std::signal(SIGINT, on_signal);
         std::signal(SIGTERM, on_signal);
-        PolicyRunner runner(options.model, project / "policy/policy_user.onnx", project / "config/ning_walk.yaml",
-                            options.threads, options.inference_frames);
+        const auto depth_model = depth_model_path(options);
+        const auto leg_model = project / "policy/policy_user.onnx";
+        PolicyRunner runner(depth_model, leg_model, project / "config/ning_walk.yaml", options.threads,
+                            options.inference_frames);
         if (options.check) {
             check_dds();
             std::cout << "ONNX Runtime " << OrtGetApiBase()->GetVersionString() << '\n';
             std::cout << "RealSense devices: " << rs2::context{}.query_devices().size() << '\n';
-            check_policy(runner, PolicyKind::depth);
+            check_policy(runner, PolicyKind::depth, depth_model);
             if (!interrupted) {
-                check_policy(runner, PolicyKind::legs);
+                check_policy(runner, PolicyKind::legs, leg_model);
             }
             return interrupted ? 130 : 0;
         }
 
+        std::cout << "Depth model: " << depth_model.string() << std::endl;
         const auto dds_config = "file://" + (project / "config/dds.xml").string();
         if (::setenv("CYCLONEDDS_URI", dds_config.c_str(), 0) != 0) {
             throw std::runtime_error("Unable to set CYCLONEDDS_URI");

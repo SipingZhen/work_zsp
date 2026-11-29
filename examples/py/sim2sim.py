@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import mujoco
 import numpy as np
+import yaml
 
 from depth_camera import DepthSource, optical_rays
 from depth_policy import SDK_JOINT_NAMES
@@ -18,6 +19,7 @@ from user_controller import MOTOR_PERIOD, STAND_DURATION, UserController, WorkMo
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_XML = ROOT / "simulation/mjcf/N2.xml"
+DEPLOY_CONFIG = ROOT / "config/deploy.yaml"
 POLICY_PATH = ROOT / "policy/n2_depth.onnx"
 ATTENTION_POLICY_PATH = ROOT / "policy/n2_depth_attention.onnx"
 LOWER_BODY_POLICY_PATH = ROOT / "policy/policy_user.onnx"
@@ -25,37 +27,52 @@ LOWER_BODY_CONFIG = ROOT / "config/ning_walk.yaml"
 DEFAULT_BASE_HEIGHT = 0.67
 
 
+def depth_policy_path(config_path, show_attention):
+    with config_path.open(encoding="utf-8") as source:
+        config = yaml.safe_load(source)
+    model = config.get("depth_model") if isinstance(config, dict) else None
+    if not isinstance(model, str) or not model.strip():
+        raise ValueError(f"Set depth_model to a non-empty path in {config_path}")
+    path = (ROOT / model).resolve()
+    return ATTENTION_POLICY_PATH if show_attention and path == POLICY_PATH else path
+
+
+def add_stair_course(world, obstacle, step_height, tread, center_y, suffix):
+    steps, start, half_width = 10, 1.4, 0.8
+    for i in range(steps):
+        top = (i + 1) * step_height
+        world.add_geom(
+            default=obstacle, name=f"stair_{i + 1}{suffix}", type=mujoco.mjtGeom.mjGEOM_BOX,
+            pos=(start + (i + 0.5) * tread, center_y, top / 2),
+            size=(tread / 2, half_width, top / 2), rgba=(0.55, 0.60, 0.65, 1),
+        )
+    height = steps * step_height
+    stair_end = start + steps * tread
+    landing_length = 0.8
+    world.add_geom(
+        default=obstacle, name=f"stair_landing{suffix}", type=mujoco.mjtGeom.mjGEOM_BOX,
+        pos=(stair_end + landing_length / 2, center_y, height / 2),
+        size=(landing_length / 2, half_width, height / 2), rgba=(0.55, 0.60, 0.65, 1),
+    )
+    angle = math.radians(20)
+    ramp_start = stair_end + landing_length
+    half_thickness = 0.05
+    world.add_geom(
+        default=obstacle, name=f"down_ramp{suffix}", type=mujoco.mjtGeom.mjGEOM_BOX,
+        pos=(ramp_start + height / (2 * math.tan(angle)) - half_thickness * math.sin(angle),
+             center_y, height / 2 - half_thickness * math.cos(angle)),
+        quat=(math.cos(angle / 2), 0, math.sin(angle / 2), 0),
+        size=(height / (2 * math.sin(angle)), half_width, half_thickness),
+        rgba=(0.65, 0.55, 0.40, 1),
+    )
+
+
 def load_model(xml, terrain, step_height):
     spec = mujoco.MjSpec.from_file(str(xml))
     if terrain == "stairs":
-        steps, start, tread, half_width = 10, 1.4, 0.3, 0.8
         obstacle = spec.find_default("obstacle")
-        for i in range(steps):
-            top = (i + 1) * step_height
-            spec.worldbody.add_geom(
-                default=obstacle, name=f"stair_{i + 1}", type=mujoco.mjtGeom.mjGEOM_BOX,
-                pos=(start + (i + 0.5) * tread, 0, top / 2),
-                size=(tread / 2, half_width, top / 2), rgba=(0.55, 0.60, 0.65, 1),
-            )
-        height = steps * step_height
-        stair_end = start + steps * tread
-        landing_length = 0.8
-        spec.worldbody.add_geom(
-            default=obstacle, name="stair_landing", type=mujoco.mjtGeom.mjGEOM_BOX,
-            pos=(stair_end + landing_length / 2, 0, height / 2),
-            size=(landing_length / 2, half_width, height / 2), rgba=(0.55, 0.60, 0.65, 1),
-        )
-        angle = math.radians(20)
-        ramp_start = stair_end + landing_length
-        half_thickness = 0.05
-        spec.worldbody.add_geom(
-            default=obstacle, name="down_ramp", type=mujoco.mjtGeom.mjGEOM_BOX,
-            pos=(ramp_start + height / (2 * math.tan(angle))
-                 - half_thickness * math.sin(angle), 0, height / 2 - half_thickness * math.cos(angle)),
-            quat=(math.cos(angle / 2), 0, math.sin(angle / 2), 0),
-            size=(height / (2 * math.sin(angle)), half_width, half_thickness),
-            rgba=(0.65, 0.55, 0.40, 1),
-        )
+        add_stair_course(spec.worldbody, obstacle, step_height, tread=0.20, center_y=0.0, suffix="")
+        add_stair_course(spec.worldbody, obstacle, step_height, tread=0.30, center_y=2.0, suffix="_30cm")
     model = spec.compile()
     model.opt.timestep = MOTOR_PERIOD
     return model
@@ -249,7 +266,7 @@ def main():
     parser = argparse.ArgumentParser(description="Run the N2 depth deployment controller in MuJoCo.")
     parser.add_argument("--xml", type=Path, default=DEFAULT_XML)
     parser.add_argument("--terrain", choices=("flat", "stairs"), default="stairs",
-                        help="Ascending stairs with a landing and downhill ramp (default), or flat ground")
+                        help="Two staircases with 20 cm and 30 cm treads (default), or flat ground")
     parser.add_argument("--step-height", type=float, default=0.10)
     parser.add_argument("--base-height", type=float, default=DEFAULT_BASE_HEIGHT)
     parser.add_argument("--headless", action="store_true")
@@ -277,6 +294,11 @@ def main():
         parser.error("step height, base height and duration must be positive and finite")
     if not math.isfinite(args.vx) or not math.isfinite(args.yaw):
         parser.error("scripted commands must be finite")
+    show_attention = not args.headless and not args.no_vis_attention
+    try:
+        policy_path = depth_policy_path(DEPLOY_CONFIG, show_attention)
+    except (OSError, ValueError, yaml.YAMLError) as error:
+        parser.error(str(error))
     duration = args.duration if args.duration is not None else (math.inf if args.joystick else 8.0)
     reset = threading.Event()
 
@@ -290,23 +312,22 @@ def main():
             args.joystick_forward_sign, args.joystick_yaw_sign,
             args.joystick_button_map, args.joystick_debug,
         ) if args.joystick else nullcontext(None)
-        show_points = not args.headless and not args.no_vis_attention
-        policy_path = ATTENTION_POLICY_PATH if show_points else POLICY_PATH
         lower_body_context = open_lower_body_policy(LOWER_BODY_POLICY_PATH, LOWER_BODY_CONFIG, args.inference_frames)
         with source as joystick, open_depth_policy(policy_path, args.inference_frames) as policy, \
                 lower_body_context as lower_body_policy:
+            print(f"Depth model: {policy_path}", flush=True)
             model = load_model(args.xml, args.terrain, args.step_height)
             robot = MujocoRobot(model, policy, args.base_height, lower_body_policy)
             view = nullcontext(None) if args.headless else passive_viewer(model, robot.data, on_key)
-            run(robot, joystick, view, reset, duration, np.array([args.yaw, args.vx]), args.policy)
+            run(robot, joystick, view, reset, duration, np.array([args.yaw, args.vx]), args.policy, show_attention)
     except OSError as error:
         parser.exit(1, f"{error}\nUse --joystick-device to select a joystick or --no-joystick for a scripted run.\n")
 
 
-def run(robot, joystick, view, reset, duration, command, scripted_policy):
+def run(robot, joystick, view, reset, duration, command, scripted_policy, show_attention):
     start = time.monotonic()
     ticks = 0
-    token_shape = robot.policy.config.get("attention_token_shape")
+    token_shape = robot.policy.config.get("attention_token_shape") if show_attention else None
     depth_range = robot.policy.config["depth_range"]
     policy, button = ((robot.policy, 5) if scripted_policy == "depth" else (robot.lower_body_policy, 6))
     with view as viewer:
