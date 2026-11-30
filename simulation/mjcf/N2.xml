@@ -212,14 +212,8 @@
   </actuator>
 
   <sensor>
-      <force name="L_leg_foot_force" site="L_leg_foot_contact_ground"/>
-      <force name="R_leg_foot_force" site="R_leg_foot_contact_ground"/>
       <framequat     name='orientation' objtype='site' noise='0.001' objname='imu'/>
-      <framepos      name='position' objtype='site' noise='0.001' objname='imu'/>
       <gyro          name='angular-velocity'    site='imu' noise='0.005' cutoff='34.9'/>
-      <velocimeter   name='linear-velocity'     site='imu' noise='0.001' cutoff='30'/>
-      <accelerometer name='linear-acceleration' site='imu' noise='0.005' cutoff='157'/>
-      <magnetometer  name='magnetometer'        site='imu'/>
   </sensor>
 
 </mujoco>

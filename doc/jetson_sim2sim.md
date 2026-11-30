@@ -2,13 +2,15 @@
 
 以下命令均在仓库根目录执行。实机操作见[部署指南](部署指南.md)。
 
-仿真和 C++ 部署共用 [config/deploy.yaml](../config/deploy.yaml) 的 `depth_model`。修改模型路径后重启仿真，终端会显示实际加载的文件。内置 `n2_depth.onnx` 在窗口启用注意力显示时会使用同一策略的 `n2_depth_attention.onnx`。自定义模型按配置路径加载，有注意力输出时才显示着色。
+仿真入口位于 SDK 的 `src/sim2sim.py`。启动时用 `g++` 将实机共用的 C++ 观测代码编译成临时共享库，深度和下肢策略都通过它生成输入。可用 `CXX` 指定编译器。
+
+仿真和 C++ 部署共用 [noetix_sdk_release/config/deploy.yaml](../noetix_sdk_release/config/deploy.yaml) 的 `depth_model`。修改模型路径后重启仿真，终端会显示实际加载的文件。内置 `n2_depth.onnx` 在窗口启用注意力显示时会使用同一策略的 `n2_depth_attention.onnx`。自定义模型按配置路径加载，有注意力输出时才显示着色。
 
 在 Linux 上连接手柄后运行。以下命令将 ZhiXu/Xbox 布局的 **B** 键映射为返回站立。
 
 ```bash
-python -m pip install -r requirements-sim.txt
-python examples/py/sim2sim.py --joystick --joystick-device /dev/input/js0 \
+python -m pip install -r noetix_sdk_release/requirements-sim.txt
+python noetix_sdk_release/src/sim2sim.py --joystick --joystick-device /dev/input/js0 \
   --joystick-button-map 11=1 --terrain flat --no-vis-attention
 ```
 
@@ -19,7 +21,7 @@ python examples/py/sim2sim.py --joystick --joystick-device /dev/input/js0 \
 无窗口、无手柄时可运行 6 秒平地检查，终端应依次显示 `LIE`、`STAND`、`USERWALK`。
 
 ```bash
-python examples/py/sim2sim.py --headless --no-joystick --terrain flat --duration 6 --vx 0.25
+python noetix_sdk_release/src/sim2sim.py --headless --no-joystick --terrain flat --duration 6 --vx 0.25
 ```
 
 无手柄模式下，加 `--policy legs --vx 0.5` 可以试走下肢策略。仿真也支持 `--inference-frames 2`，可复现 4 ms 的结果接收时序。

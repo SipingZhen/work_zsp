@@ -1,0 +1,2 @@
+# Resolve policy/ under the SDK and other relative paths from the repository root.
+depth_model: policy/n2_depth210.onnx

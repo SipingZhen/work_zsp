@@ -34,7 +34,7 @@ cmake -S "$project" -B "$build" -G Ninja \
     -DCMAKE_EXE_LINKER_FLAGS=-Wl,--allow-shlib-undefined \
     -DCMAKE_PREFIX_PATH="$env_dir;$native/miniforge;/usr/local" \
     -DCMAKE_BUILD_RPATH="$native/sdk/lib;$env_dir/lib;$deps/lib;/usr/local/lib" \
-    -DBUILD_CPP_EXAMPLES=OFF -DBUILD_PYTHON_BINDINGS=OFF -DBUILD_CPP_DEPTH=ON \
+    -DBUILD_PYTHON_BINDINGS=OFF -DBUILD_CPP_DEPTH=ON \
     -DN2_DDS_ROOT="$native/sdk" -DN2_SDK_LIBRARY="$native/build-n2/n2-sdk-selected.o" \
     -DN2_SDK_GLIBC_SINGLE_THREADED_COMPAT=ON \
     -DONNXRUNTIME_INCLUDE_DIR="$deps/include" -DONNXRUNTIME_LIBRARY="$deps/lib/libonnxruntime.so.1" \

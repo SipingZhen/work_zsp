@@ -14,32 +14,19 @@ project(ddstest LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 option(N2_HIM_X86 "Build the onboard HIM/EtherCAT depth controller for x86-64" OFF)
 if(N2_HIM_X86)
-    if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
-        message(FATAL_ERROR "The bundled HIM control libraries require x86-64")
-    endif()
-    find_package(Eigen3 REQUIRED)
-    add_subdirectory(examples/cpp/depth)
+    add_subdirectory(noetix_sdk_release)
     return()
 endif()
 
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -std=c++17")
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -flto=auto")
-# 找到 Python3 的库文件路径
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm.*|arm|aarch64")
-        set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY
-                ${CMAKE_CURRENT_SOURCE_DIR}/lib/aarch64)
         link_directories(${CMAKE_CURRENT_SOURCE_DIR}/lib/aarch64)
-        set(DYNAMIC_LIB_DIR ${CMAKE_SOURCE_DIR}/lib/aarch64)
         set(DDS_LIB_DIR ${CMAKE_SOURCE_DIR}/dds/aarch64/lib)
 elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "(x86_64)|(AMD64)|(^i686)")
-        set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY
-                ${CMAKE_CURRENT_SOURCE_DIR}/lib/x86_64)
-        set(DYNAMIC_LIB_DIR ${CMAKE_SOURCE_DIR}/lib/x86_64)
         link_directories(${CMAKE_CURRENT_SOURCE_DIR}/lib/x86_64)
         set(DDS_LIB_DIR ${CMAKE_SOURCE_DIR}/dds/x86_64/lib)
 endif()
 
-option(BUILD_CPP_EXAMPLES "Build the C++ examples" ON)
 option(BUILD_PYTHON_BINDINGS "Build the Python SDK bindings" ON)
 option(BUILD_CPP_DEPTH "Build the C++ N2 depth deployment" OFF)
 
@@ -66,38 +53,8 @@ elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "(x86_64)|(AMD64)|(^i686)")
         include_directories(${CMAKE_SOURCE_DIR}/dds/x86_64/include)
 endif()
 
-add_compile_definitions(SDK_ROOT="${CMAKE_BINARY_DIR}/..")
 include_directories(${EIGEN3_INCLUDE_DIRS})
 
-
-if(BUILD_CPP_EXAMPLES)
-        find_package(Threads REQUIRED)
-        find_package(onnxruntime REQUIRED)
-
-        add_executable(example_high examples/cpp/example_high.cpp)
-        add_executable(example_low examples/cpp/example_low.cpp)
-
-        target_include_directories(example_high
-                PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
-        target_include_directories(example_low
-                PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
-
-        target_link_libraries(example_high
-                Threads::Threads
-                noetix_n2_sdk
-                ${DDS_LIB_DIR}/libddsc.so
-                ${DDS_LIB_DIR}/libddscxx.so
-        )
-        target_link_libraries(example_low
-                Threads::Threads
-                onnxruntime
-                noetix_n2_sdk
-                yaml-cpp
-                ${DDS_LIB_DIR}/libddsc.so
-                ${DDS_LIB_DIR}/libddscxx.so
-        )
-endif()
-
 if(BUILD_CPP_DEPTH)
-        add_subdirectory(examples/cpp/depth)
+        add_subdirectory(noetix_sdk_release)
 endif()

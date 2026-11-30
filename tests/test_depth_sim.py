@@ -3,8 +3,6 @@ import os
 from pathlib import Path
 import sys
 import tempfile
-import threading
-import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -12,24 +10,70 @@ from unittest.mock import Mock, patch
 import mujoco
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples/py"))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "noetix_sdk_release/src"))
 from depth_policy import DepthPolicy
 from lower_body_policy import LEG_JOINTS, LowerBodyPolicy
-from realsense_depth import RealSenseDepth
 from sim2sim import (
     ATTENTION_POLICY_PATH, DEFAULT_BASE_HEIGHT, DEFAULT_XML, LOWER_BODY_CONFIG, LOWER_BODY_POLICY_PATH, POLICY_PATH,
     MujocoDepth, MujocoRobot, depth_policy_path, draw_depth_points, load_model,
 )
 from sim_remote import EVENT, LinuxJoystick, button_binding
+from sim_observation import build_observation_library
 from user_controller import MOTOR_PERIOD, STAND_DURATION, WorkMode
 
 
-def realsense_device(usb_type, serial):
-    info = {"usb_type_descriptor": usb_type, "serial_number": serial}
-    return SimpleNamespace(supports=info.__contains__, get_info=info.__getitem__)
-
-
 class DepthSimulationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        library = build_observation_library()
+        cls.observation_library = library.__enter__()
+        cls.addClassCleanup(library.__exit__, None, None, None)
+
+    def test_cpp_observation_history_and_reset(self):
+        depth_policy = DepthPolicy(POLICY_PATH, self.observation_library)
+        legs = LowerBodyPolicy(LOWER_BODY_POLICY_PATH, LOWER_BODY_CONFIG, self.observation_library)
+        for step in range(30):
+            first = step in (0, 15)
+            if first:
+                depth_policy.reset()
+                legs.reset()
+            depth = np.full((16, 24), 0.8 + 0.02 * step, dtype=np.float32)
+            joints = np.linspace(-0.08, 0.1, 18).astype(np.float32)
+            position = depth_policy.stand_pos + joints * np.cos(step / 4)
+            velocity = joints * np.sin(step / 4)
+            orientation = [0, 0, 0, 1]
+            gyro = np.array([0.07, -0.11, 0.1])
+            command = np.array([1.1, 0.0, -0.2])
+            prior_actions = depth_policy.last_action.copy(), legs.last_action.copy()
+            prior_proprio, prior_legs = depth_policy.proprio.copy(), legs.history.copy()
+            prior_velocity = depth_policy.velocity.copy()
+
+            for policy in (depth_policy, legs):
+                target = policy.step(position, velocity, orientation, gyro, command, depth)
+                self.assertEqual(target.shape, (18,))
+                self.assertTrue(np.isfinite(target).all())
+
+            proprio = depth_policy.proprio[0]
+            np.testing.assert_array_equal(proprio[-1, 45:], prior_actions[0])
+            np.testing.assert_array_equal(legs.history[-1, 29:], prior_actions[1])
+            np.testing.assert_array_equal(proprio[-1, 3:6], [0, 0, -1])
+            np.testing.assert_allclose(legs.history[-1, :3], command)
+            np.testing.assert_array_equal(depth_policy.observation.sampled_depth[0, -1], depth)
+            if first:
+                np.testing.assert_array_equal(proprio, np.repeat(proprio[-1:], 5, axis=0))
+                np.testing.assert_array_equal(legs.history, np.repeat(legs.history[-1:], 5, axis=0))
+                np.testing.assert_array_equal(depth_policy.observation.sampled_depth[0],
+                                              np.repeat(depth[None], 5, axis=0))
+                np.testing.assert_array_equal(depth_policy.velocity[0, :-1], np.zeros((3, 3)))
+            else:
+                np.testing.assert_array_equal(proprio[:-1], prior_proprio[0, 1:])
+                np.testing.assert_array_equal(legs.history[:-1], prior_legs[1:])
+                np.testing.assert_array_equal(depth_policy.velocity[0, :-1], prior_velocity[0, 1:])
+                sampled_steps = np.maximum(step - np.arange(12, -1, -3), 0 if step < 15 else 15)
+                np.testing.assert_allclose(depth_policy.observation.sampled_depth[0, :, 0, 0],
+                                           0.8 + 0.02 * sampled_steps)
+
     def test_window_uses_the_configured_depth_policy(self):
         with tempfile.TemporaryDirectory() as temp:
             config = Path(temp) / "deploy.yaml"
@@ -49,7 +93,7 @@ class DepthSimulationTests(unittest.TestCase):
     def test_async_policy_holds_targets_and_uses_sampled_depth(self):
         for frames in range(2, 6):
             with self.subTest(frames=frames):
-                policy = DepthPolicy(ATTENTION_POLICY_PATH)
+                policy = DepthPolicy(ATTENTION_POLICY_PATH, self.observation_library)
                 policy.inference_frames = frames
                 policy.submit = Mock()
                 policy.poll = Mock(return_value=None)
@@ -86,8 +130,8 @@ class DepthSimulationTests(unittest.TestCase):
                     self.assertIs(actual, captured)
 
     def test_attention_points_use_the_inference_frame(self):
-        policy = DepthPolicy(ATTENTION_POLICY_PATH)
-        baseline = DepthPolicy(POLICY_PATH)
+        policy = DepthPolicy(ATTENTION_POLICY_PATH, self.observation_library)
+        baseline = DepthPolicy(POLICY_PATH, self.observation_library)
         robot = MujocoRobot(load_model(DEFAULT_XML, "flat", 0.1), policy, DEFAULT_BASE_HEIGHT)
         remote = SimpleNamespace(button=np.zeros(14, dtype=bool), axes=np.zeros(2))
         robot.controller.set_mode(WorkMode.USERWALK, policy.stand_pos, robot.data.time)
@@ -163,8 +207,8 @@ class DepthSimulationTests(unittest.TestCase):
                         self.assertAlmostEqual(surface_height(x, center_y + offset), height, places=6)
 
     def test_gamepad_events_drive_the_deployment_controller(self):
-        policy = DepthPolicy(POLICY_PATH)
-        legs = LowerBodyPolicy(LOWER_BODY_POLICY_PATH, LOWER_BODY_CONFIG)
+        policy = DepthPolicy(POLICY_PATH, self.observation_library)
+        legs = LowerBodyPolicy(LOWER_BODY_POLICY_PATH, LOWER_BODY_CONFIG, self.observation_library)
         robot = MujocoRobot(load_model(DEFAULT_XML, "flat", 0.1), policy, DEFAULT_BASE_HEIGHT, legs)
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "joystick"
@@ -239,8 +283,8 @@ class DepthSimulationTests(unittest.TestCase):
                 self.assertEqual(robot.controller.mode, WorkMode.STAND)
 
     def test_fall_protection_disables_control_and_requires_a_fresh_press(self):
-        policy = DepthPolicy(POLICY_PATH)
-        legs = LowerBodyPolicy(LOWER_BODY_POLICY_PATH, LOWER_BODY_CONFIG)
+        policy = DepthPolicy(POLICY_PATH, self.observation_library)
+        legs = LowerBodyPolicy(LOWER_BODY_POLICY_PATH, LOWER_BODY_CONFIG, self.observation_library)
         robot = MujocoRobot(load_model(DEFAULT_XML, "flat", 0.1), policy, DEFAULT_BASE_HEIGHT, legs)
         remote = SimpleNamespace(button=np.zeros(14, dtype=bool), axes=np.zeros(2))
 
@@ -282,9 +326,8 @@ class DepthSimulationTests(unittest.TestCase):
         robot.step(remote)
         self.assertEqual(robot.controller.mode, WorkMode.LIE)
 
-        robot.status.imu_data.ori = np.zeros(4)
-        robot.controller.on_status(robot.status)
-        robot.controller.process()
+        robot.controller.process(robot.data.qpos[robot.qpos], robot.data.qvel[robot.qvel],
+                                 np.zeros(4), np.zeros(3), remote, robot.data.time)
         self.assertEqual(robot.controller.mode, WorkMode.DEFAULT)
 
         robot.controller.set_mode(WorkMode.USERWALK, policy.stand_pos, robot.data.time, legs)
@@ -306,7 +349,7 @@ class DepthSimulationTests(unittest.TestCase):
                     joystick.poll()
 
     def test_mujoco_depth_projects_to_optical_axis_and_expires(self):
-        policy = DepthPolicy(POLICY_PATH)
+        policy = DepthPolicy(POLICY_PATH, self.observation_library)
         robot = MujocoRobot(load_model(DEFAULT_XML, "flat", 0.1), policy, DEFAULT_BASE_HEIGHT)
         config = dict(policy.config["camera"], position_base=[0., 0., 0.], quaternion_wxyz=[0., 1., 0., 0.])
         camera = MujocoDepth(robot.model, robot.data, robot.base_id, config)
@@ -326,7 +369,7 @@ class DepthSimulationTests(unittest.TestCase):
         self.assertIsNone(camera.latest_frame())
 
     def test_mujoco_depth_finds_ground_far_from_world_origin(self):
-        policy = DepthPolicy(POLICY_PATH)
+        policy = DepthPolicy(POLICY_PATH, self.observation_library)
         model = load_model(DEFAULT_XML, "stairs", 0.1)
         robot = MujocoRobot(model, policy, DEFAULT_BASE_HEIGHT)
         robot.data.qpos[:2] = [9.0, 0.0]
@@ -338,62 +381,3 @@ class DepthSimulationTests(unittest.TestCase):
         valid = (depth >= near) & (depth <= far)
         self.assertGreater(np.count_nonzero(valid), depth.size // 2)
         np.testing.assert_allclose(robot.camera.hits_world[valid, 2], 0.0, atol=1e-6)
-
-    def test_realsense_still_publishes_calibrated_metric_depth(self):
-        raw = np.array([[100, 200], [0, 400]], dtype=np.uint16)
-        frame = SimpleNamespace(get_data=lambda: raw, get_units=lambda: 0.002)
-        intrinsics = SimpleNamespace(width=2, height=2)
-        profile = SimpleNamespace(get_stream=lambda _: SimpleNamespace(
-            as_video_stream_profile=lambda: SimpleNamespace(get_intrinsics=lambda: intrinsics),
-        ))
-        stream = []
-        selected_devices = []
-        stopped = threading.Event()
-
-        def next_frame(_):
-            time.sleep(0.001)
-            return True, SimpleNamespace(get_depth_frame=lambda: frame)
-
-        devices = [realsense_device("2.1", "onboard"), realsense_device("3.2", "depth")]
-        fake_sdk = SimpleNamespace(
-            context=lambda: SimpleNamespace(query_devices=lambda: devices),
-            config=lambda: SimpleNamespace(enable_device=selected_devices.append,
-                                           enable_stream=lambda *args: stream.append(args)),
-            pipeline=lambda _: SimpleNamespace(start=lambda _: profile, stop=stopped.set,
-                                              try_wait_for_frames=next_frame),
-            camera_info=SimpleNamespace(usb_type_descriptor="usb_type_descriptor", serial_number="serial_number"),
-            stream=SimpleNamespace(depth="depth"), format=SimpleNamespace(z16="z16"),
-            rs2_project_point_to_pixel=lambda _, ray: ray[:2],
-        )
-        config = {"height": 2, "width": 3, "intrinsic_matrix": [[1, 0, .5], [0, 1, .5], [0, 0, 1]]}
-        published = threading.Event()
-        with patch.dict(sys.modules, {"pyrealsense2": fake_sdk}):
-            camera = RealSenseDepth(config, 90)
-            publish = camera.publish
-
-            def notify(image):
-                publish(image)
-                published.set()
-
-            with patch.object(camera, "publish", side_effect=notify), camera:
-                self.assertTrue(published.wait(timeout=1))
-                np.testing.assert_allclose(camera.latest_frame(), [[.2, .4, 0.], [0., .8, 0.]])
-        self.assertEqual(selected_devices, ["depth"])
-        self.assertEqual(stream, [("depth", 640, 480, "z16", 90)])
-        self.assertTrue(stopped.is_set())
-
-    def test_realsense_requires_a_single_usb3_camera(self):
-        fake_sdk = SimpleNamespace(
-            camera_info=SimpleNamespace(usb_type_descriptor="usb_type_descriptor", serial_number="serial_number"),
-            pipeline=Mock(),
-        )
-        for devices, error in (
-            ([realsense_device("2.1", "onboard")], "No RealSense camera connected over USB 3"),
-            ([realsense_device("3.0", "first"), realsense_device("3.2", "second")],
-             "Multiple RealSense cameras connected over USB 3"),
-        ):
-            with self.subTest(error=error), patch.dict(sys.modules, {"pyrealsense2": fake_sdk}):
-                fake_sdk.context = lambda: SimpleNamespace(query_devices=lambda: devices)
-                with self.assertRaisesRegex(RuntimeError, error):
-                    RealSenseDepth({}, 60)
-        fake_sdk.pipeline.assert_not_called()
