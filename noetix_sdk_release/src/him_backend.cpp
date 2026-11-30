@@ -23,9 +23,14 @@ namespace n2_depth
       return std::filesystem::path(N2_DEPLOY_SDK_ROOT);
     }
 
+    YAML::Node loadHardwareConfig()
+    {
+      return YAML::LoadFile((sdkRoot() / "config/hwconfig.yaml").string());
+    }
+
     unsigned int checkHardwareConfig()
     {
-      const auto config = YAML::LoadFile((sdkRoot() / "config/hwconfig.yaml").string());
+      const auto config = loadHardwareConfig();
       const auto name = config["net_card"].as<std::string>();
       const auto index = if_nametoindex(name.c_str());
       if (!index || config["loop_frequency"].as<int>() != 500)
@@ -261,6 +266,11 @@ namespace n2_depth
     }
 
   } // namespace
+
+  std::string configuredHimInterface()
+  {
+    return loadHardwareConfig()["net_card"].as<std::string>();
+  }
 
   void checkBackend()
   {

@@ -16,7 +16,7 @@ for arg in "$@"; do
         continue
     fi
     case "$arg" in
-        --check|--help|-h) exec "$controller" "$@" ;;
+        --check|--help|-h|--ethercat-interface) exec "$controller" "$@" ;;
         --live) live_option= ;;
         --model|--threads|--camera-fps|--inference-frames) expects_value=true ;;
     esac
@@ -25,9 +25,10 @@ done
 if [[ -n "$live_option" ]]; then
     set -- "$live_option" "$@"
 fi
+interface=$("$controller" --ethercat-interface)
 if (( EUID != 0 )); then
-    sudo -- ip link set dev eth0 up
+    sudo -- ip link set dev "$interface" up
     exec sudo -- "$controller" "$@"
 fi
-ip link set dev eth0 up
+ip link set dev "$interface" up
 exec "$controller" "$@"

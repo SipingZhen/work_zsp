@@ -164,6 +164,13 @@ int main(int argc, char** argv)
 {
   try
   {
+#ifdef N2_HIM_X86
+    if (argc == 2 && std::string_view(argv[1]) == "--ethercat-interface")
+    {
+      std::cout << configuredHimInterface() << '\n';
+      return 0;
+    }
+#endif
     auto options = parseOptions(argc, argv);
     if (options.help)
     {

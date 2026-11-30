@@ -6,6 +6,7 @@
 #include <csignal>
 #ifdef N2_HIM_X86
 #include <functional>
+#include <string>
 #endif
 
 namespace n2_depth
@@ -49,6 +50,7 @@ namespace n2_depth
     UserController controller;
   };
 
+  std::string configuredHimInterface();
   void runHimRobot(const std::function<std::unique_ptr<LiveController>()>& load);
   void checkHimReplay(PolicyRunner& runner, RealSenseDepth& camera);
 #else

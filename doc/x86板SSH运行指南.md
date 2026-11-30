@@ -24,7 +24,7 @@ cd ~/zsp/per_55
 
 ## 实机控制入口
 
-直接运行 `./run.sh` 会启用 `eth0`，并在需要时调用 `sudo` 启动 EtherCAT 实机控制。启动前先失能并支撑机器人，按现场流程完成原厂控制器的控制权交接。
+直接运行 `./run.sh` 会启用 `noetix_sdk_release/config/hwconfig.yaml` 中 `net_card` 指定的网口，并在需要时调用 `sudo` 启动 EtherCAT 实机控制。先用 `ip -br link` 核对网口名称，使用 `enp2s0` 的板子应将 `net_card` 设为 `enp2s0`。启动前先失能并支撑机器人，按现场流程完成原厂控制器的控制权交接。
 
 ```bash
 cd ~/zsp/per_55
