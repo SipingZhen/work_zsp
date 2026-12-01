@@ -1,0 +1,11 @@
+set(capture_default OFF)
+if(N2_HIM_X86 AND "${CMAKE_SOURCE_DIR}" STREQUAL "${n2_project_root}")
+    set(capture_default ON)
+endif()
+option(N2_DEPTH_CAPTURE_SERVER "Serve read-only on-demand depth and joints" ${capture_default})
+
+if(N2_DEPTH_CAPTURE_SERVER)
+    target_sources(n2_depth_deploy PRIVATE "${CMAKE_CURRENT_LIST_DIR}/live_capture.cpp")
+    target_include_directories(n2_depth_deploy PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+    target_compile_definitions(n2_depth_deploy PRIVATE N2_DEPTH_CAPTURE_SERVER)
+endif()

@@ -1,0 +1,10 @@
+<mujoco model="N2 stance calibration">
+  <asset>
+    <model name="n2" file="../simulation/mjcf/N2.xml"/>
+  </asset>
+  <worldbody>
+    <geom name="calibration_ground" type="plane" size="0 0 1"
+          condim="1" contype="1" conaffinity="15" friction="0.9 0.2 0.2" solref="0.001 2"/>
+    <attach model="n2" body="base_link" prefix=""/>
+  </worldbody>
+</mujoco>

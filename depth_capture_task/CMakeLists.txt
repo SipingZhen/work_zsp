@@ -1,0 +1,20 @@
+cmake_minimum_required(VERSION 3.16)
+project(n2_depth_capture LANGUAGES CXX)
+
+option(DEPTH_CAPTURE_CAMERA_ONLY "Build the standalone RealSense capture tool" OFF)
+
+add_executable(request_capture request_capture.cpp)
+target_compile_features(request_capture PRIVATE cxx_std_17)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9)
+    target_link_libraries(request_capture PRIVATE stdc++fs)
+endif()
+
+if(DEPTH_CAPTURE_CAMERA_ONLY)
+    find_package(realsense2 CONFIG REQUIRED)
+    add_executable(capture_depth capture_depth.cpp)
+    target_compile_features(capture_depth PRIVATE cxx_std_17)
+    target_link_libraries(capture_depth PRIVATE realsense2::realsense2)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9)
+        target_link_libraries(capture_depth PRIVATE stdc++fs)
+    endif()
+endif()
