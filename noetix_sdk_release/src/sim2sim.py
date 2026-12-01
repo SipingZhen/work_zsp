@@ -26,6 +26,9 @@ ATTENTION_POLICY_PATH = SDK_ROOT / "policy/n2_depth_attention.onnx"
 LOWER_BODY_POLICY_PATH = SDK_ROOT / "policy/policy_user.onnx"
 LOWER_BODY_CONFIG = SDK_ROOT / "config/ning_walk.yaml"
 DEFAULT_BASE_HEIGHT = 0.67
+OBSTACLE_START = 1.4
+LANE_HALF_WIDTH = 0.8
+GENTLE_SLOPE = math.tan(math.radians(12))
 
 
 def depth_policy_path(config_path, show_attention):
@@ -39,42 +42,107 @@ def depth_policy_path(config_path, show_attention):
     return ATTENTION_POLICY_PATH if show_attention and path == POLICY_PATH else path
 
 
+def add_platform(world, obstacle, name, start, length, center_y, height, color):
+    world.add_geom(
+        default=obstacle, name=name, type=mujoco.mjtGeom.mjGEOM_BOX,
+        pos=(start + length / 2, center_y, height / 2),
+        size=(length / 2, LANE_HALF_WIDTH, height / 2), rgba=color,
+    )
+
+
+def add_ramp(world, obstacle, name, start, length, center_y, start_height, end_height, color):
+    rise = end_height - start_height
+    angle = math.atan2(rise, length)
+    half_thickness = 0.05
+    # Align the top face with the requested endpoints, including its thickness.
+    world.add_geom(
+        default=obstacle, name=name, type=mujoco.mjtGeom.mjGEOM_BOX,
+        pos=(start + length / 2 + half_thickness * math.sin(angle), center_y,
+             (start_height + end_height) / 2 - half_thickness * math.cos(angle)),
+        quat=(math.cos(angle / 2), 0, -math.sin(angle / 2), 0),
+        size=(math.hypot(length, rise) / 2, LANE_HALF_WIDTH, half_thickness), rgba=color,
+    )
+
+
 def add_stair_course(world, obstacle, step_height, tread, center_y, suffix):
-    steps, start, half_width = 10, 1.4, 0.8
+    steps = 10
+    color = (0.55, 0.60, 0.65, 1)
     for i in range(steps):
         top = (i + 1) * step_height
-        world.add_geom(
-            default=obstacle, name=f"stair_{i + 1}{suffix}", type=mujoco.mjtGeom.mjGEOM_BOX,
-            pos=(start + (i + 0.5) * tread, center_y, top / 2),
-            size=(tread / 2, half_width, top / 2), rgba=(0.55, 0.60, 0.65, 1),
-        )
+        add_platform(world, obstacle, f"stair_{i + 1}{suffix}", OBSTACLE_START + i * tread,
+                     tread, center_y, top, color)
     height = steps * step_height
-    stair_end = start + steps * tread
+    stair_end = OBSTACLE_START + steps * tread
     landing_length = 0.8
-    world.add_geom(
-        default=obstacle, name=f"stair_landing{suffix}", type=mujoco.mjtGeom.mjGEOM_BOX,
-        pos=(stair_end + landing_length / 2, center_y, height / 2),
-        size=(landing_length / 2, half_width, height / 2), rgba=(0.55, 0.60, 0.65, 1),
-    )
-    angle = math.radians(20)
-    ramp_start = stair_end + landing_length
-    half_thickness = 0.05
-    world.add_geom(
-        default=obstacle, name=f"down_ramp{suffix}", type=mujoco.mjtGeom.mjGEOM_BOX,
-        pos=(ramp_start + height / (2 * math.tan(angle)) - half_thickness * math.sin(angle),
-             center_y, height / 2 - half_thickness * math.cos(angle)),
-        quat=(math.cos(angle / 2), 0, math.sin(angle / 2), 0),
-        size=(height / (2 * math.sin(angle)), half_width, half_thickness),
-        rgba=(0.65, 0.55, 0.40, 1),
-    )
+    add_platform(world, obstacle, f"stair_landing{suffix}", stair_end, landing_length, center_y, height, color)
+    add_ramp(world, obstacle, f"down_ramp{suffix}", stair_end + landing_length,
+             height / math.tan(math.radians(20)), center_y, height, 0, (0.65, 0.55, 0.40, 1))
+
+
+def add_threshold(world, obstacle, center_y):
+    add_platform(world, obstacle, "threshold", OBSTACLE_START, 0.18, center_y, 0.08, (0.85, 0.63, 0.28, 1))
+
+
+def add_ditch(world, obstacle, center_y):
+    # The gap between the decks exposes their vertical faces and the ground below.
+    lip_height, deck_length, gap_width = 0.24, 0.45, 0.30
+    ramp_length = lip_height / GENTLE_SLOPE
+    color = (0.52, 0.68, 0.73, 1)
+    entry_deck = OBSTACLE_START + ramp_length
+    exit_deck = entry_deck + deck_length + gap_width
+    add_ramp(world, obstacle, "ditch_approach", OBSTACLE_START, ramp_length, center_y, 0, lip_height, color)
+    add_platform(world, obstacle, "ditch_entry_deck", entry_deck, deck_length, center_y, lip_height, color)
+    add_platform(world, obstacle, "ditch_exit_deck", exit_deck, deck_length, center_y, lip_height, color)
+    add_ramp(world, obstacle, "ditch_exit", exit_deck + deck_length, ramp_length, center_y, lip_height, 0, color)
+
+
+def add_stepping_stones(world, obstacle, center_y, *, sparse=False):
+    heights = (0.46, 0.48, 0.50, 0.54, 0.54, 0.50, 0.48, 0.46)
+    radius, edge_gap = 0.135, 0.06
+    row_spacing = 0.50 if sparse else 0.37
+    prefix = "sparse_" if sparse else ""
+    deck_length = 0.45
+    ramp_length = heights[0] / GENTLE_SLOPE
+    deck_color = (0.51, 0.66, 0.50, 1)
+    entry_deck = OBSTACLE_START + ramp_length
+    first_row = entry_deck + deck_length + edge_gap + radius
+    add_ramp(world, obstacle, f"{prefix}stones_approach", OBSTACLE_START, ramp_length,
+             center_y, 0, heights[0], deck_color)
+    add_platform(world, obstacle, f"{prefix}stones_entry_deck", entry_deck, deck_length,
+                 center_y, heights[0], deck_color)
+    for row, height in enumerate(heights):
+        stagger = -0.08 if row % 2 == 0 else 0.08
+        offsets = (0.,) if sparse else (stagger - 0.45, stagger, stagger + 0.45)
+        for column, offset in enumerate(offsets, start=1):
+            world.add_geom(
+                default=obstacle, name=f"{prefix}stone_{row + 1}_{column}", type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+                pos=(first_row + row * row_spacing, center_y + offset, height / 2),
+                size=(radius, height / 2, 0.0), rgba=(0.66, 0.75, 0.52, 1),
+            )
+    exit_deck = first_row + (len(heights) - 1) * row_spacing + radius + edge_gap
+    add_platform(world, obstacle, f"{prefix}stones_exit_deck", exit_deck, deck_length,
+                 center_y, heights[-1], deck_color)
+    add_ramp(world, obstacle, f"{prefix}stones_exit", exit_deck + deck_length, ramp_length,
+             center_y, heights[-1], 0, deck_color)
 
 
 def load_model(xml, terrain, step_height):
     spec = mujoco.MjSpec.from_file(str(xml))
-    if terrain == "stairs":
-        obstacle = spec.find_default("obstacle")
+    obstacle = spec.find_default("obstacle")
+    if terrain in ("course", "stairs"):
         add_stair_course(spec.worldbody, obstacle, step_height, tread=0.20, center_y=0.0, suffix="")
         add_stair_course(spec.worldbody, obstacle, step_height, tread=0.30, center_y=2.0, suffix="_30cm")
+    if terrain == "course":
+        add_threshold(spec.worldbody, obstacle, center_y=-2.0)
+        add_ditch(spec.worldbody, obstacle, center_y=-4.0)
+        add_stepping_stones(spec.worldbody, obstacle, center_y=4.0)
+        add_stepping_stones(spec.worldbody, obstacle, center_y=6.0, sparse=True)
+    elif terrain == "threshold":
+        add_threshold(spec.worldbody, obstacle, center_y=0.0)
+    elif terrain == "ditch":
+        add_ditch(spec.worldbody, obstacle, center_y=0.0)
+    elif terrain in ("stones", "sparse-stones"):
+        add_stepping_stones(spec.worldbody, obstacle, center_y=0.0, sparse=terrain == "sparse-stones")
     model = spec.compile()
     model.opt.timestep = MOTOR_PERIOD
     return model
@@ -97,7 +165,7 @@ class MujocoDepth:
         self.mount_rotation = self.mount_rotation.reshape(3, 3)
         self.period = config["update_period"]
         self.max_depth = config["max_distance"]
-        # A separate geometry group limits depth to world geometry, including the ground and stairs.
+        # Depth rays only hit the world geometry.
         model.geom_group[model.geom_bodyid == 0] = 5
         model.geom_group[model.geom_bodyid != 0] %= 5
         self.terrain_group = np.array([0, 0, 0, 0, 0, 1], dtype=np.uint8)
@@ -258,8 +326,8 @@ def passive_viewer(model, data, key_callback):
 def main():
     parser = argparse.ArgumentParser(description="Run the N2 depth deployment controller in MuJoCo.")
     parser.add_argument("--xml", type=Path, default=DEFAULT_XML)
-    parser.add_argument("--terrain", choices=("flat", "stairs"), default="stairs",
-                        help="Two staircases with 20 cm and 30 cm treads (default), or flat ground")
+    parser.add_argument("--terrain", choices=("course", "flat", "stairs", "threshold", "ditch", "stones", "sparse-stones"),
+                        default="course", help="Combined obstacle course (default) or a standalone terrain")
     parser.add_argument("--step-height", type=float, default=0.10)
     parser.add_argument("--base-height", type=float, default=DEFAULT_BASE_HEIGHT)
     parser.add_argument("--headless", action="store_true")

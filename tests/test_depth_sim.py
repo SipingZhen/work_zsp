@@ -23,6 +23,12 @@ from sim_observation import build_observation_library
 from user_controller import MOTOR_PERIOD, STAND_DURATION, WorkMode
 
 
+def surface_height(model, data, x, y):
+    distance = mujoco.mj_ray(model, data, np.array([x, y, 3.]), np.array([0., 0., -1.]),
+                             None, True, -1, np.empty(1, dtype=np.int32), None)
+    return 3.0 - distance
+
+
 class DepthSimulationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -177,11 +183,6 @@ class DepthSimulationTests(unittest.TestCase):
         mujoco.mj_forward(model, data)
         slope = math.tan(math.radians(20))
 
-        def surface_height(x, y):
-            distance = mujoco.mj_ray(model, data, np.array([x, y, 3.]), np.array([0., 0., -1.]),
-                                     None, True, -1, np.empty(1, dtype=np.int32), None)
-            return 3.0 - distance
-
         for tread, center_y, suffix in ((0.20, 0.0, ""), (0.30, 2.0, "_30cm")):
             first_edge = 1.4 + tread
             stair_end = 1.4 + 10 * tread
@@ -199,12 +200,96 @@ class DepthSimulationTests(unittest.TestCase):
                 (ramp_end - 0.001, 0.001 * slope), (ramp_end + 0.001, 0.0),
             ):
                 with self.subTest(tread=tread, x=x):
-                    self.assertAlmostEqual(surface_height(x, center_y), expected, places=6)
+                    self.assertAlmostEqual(surface_height(model, data, x, center_y), expected, places=6)
 
             for x, expected in ((1.5, 0.10), (stair_end + 0.4, 1.0), (ramp_start + 1.0, 1.0 - slope)):
                 for offset, height in ((-0.81, 0.0), (-0.79, expected), (0.79, expected), (0.81, 0.0)):
                     with self.subTest(tread=tread, x=x, y=center_y + offset):
-                        self.assertAlmostEqual(surface_height(x, center_y + offset), height, places=6)
+                        self.assertAlmostEqual(surface_height(model, data, x, center_y + offset), height, places=6)
+
+    def test_obstacle_course_has_continuous_ramps_and_open_gaps(self):
+        model = load_model(DEFAULT_XML, "course", 0.10)
+        data = mujoco.MjData(model)
+        mujoco.mj_forward(model, data)
+        self.assertAlmostEqual(surface_height(model, data, 1.49, -2.0), 0.08)
+        self.assertAlmostEqual(surface_height(model, data, 1.39, -2.0), 0.0)
+        self.assertAlmostEqual(surface_height(model, data, 1.59, -2.0), 0.0)
+
+        slope = math.tan(math.radians(12))
+        start, deck, gap_width = 1.4, 0.45, 0.30
+        length = 0.24 / slope
+        gap_start = start + length + deck
+        gap_end = gap_start + gap_width
+        ditch_exit = gap_end + deck
+        stone_ramp = 0.46 / slope
+        first_stone = model.geom("stone_1_2")
+        last_stone = model.geom("stone_8_2")
+        stones_exit = last_stone.pos[0] + last_stone.size[0] + 0.06 + deck
+        for x, y, run, bottom, top in (
+            (start, -4.0, length, 0.0, 0.24),
+            (ditch_exit, -4.0, length, 0.24, 0.0),
+            (start, 4.0, stone_ramp, 0.0, 0.46),
+            (stones_exit, 4.0, stone_ramp, 0.46, 0.0),
+        ):
+            for fraction in (-0.001, 0.001, 0.25, 0.75, 0.999, 1.001):
+                expected = bottom + np.clip(fraction, 0, 1) * (top - bottom)
+                with self.subTest(x=x, y=y, fraction=fraction):
+                    self.assertAlmostEqual(surface_height(model, data, x + fraction * run, y), expected, places=6)
+
+        for x, height in ((gap_start - 0.001, 0.24), (gap_start + 0.001, 0.0),
+                          (gap_end - 0.001, 0.0), (gap_end + 0.001, 0.24)):
+            self.assertAlmostEqual(surface_height(model, data, x, -4.0), height)
+        for direction, wall in ((-1., "ditch_entry_deck"), (1., "ditch_exit_deck")):
+            for height in (0.01, 0.12, 0.23):
+                hit = np.empty(1, dtype=np.int32)
+                distance = mujoco.mj_ray(model, data, np.array([(gap_start + gap_end) / 2, -4., height]),
+                                         np.array([direction, 0., 0.]), None, True, -1, hit, None)
+                self.assertEqual(hit[0], model.geom(wall).id)
+                self.assertAlmostEqual(distance, gap_width / 2)
+
+        second_stone = model.geom("stone_2_2")
+        adjacent_stone = model.geom("stone_1_3")
+        highest_stone = model.geom("stone_4_2")
+        self.assertAlmostEqual(second_stone.pos[0] - first_stone.pos[0], 0.37)
+        self.assertAlmostEqual(adjacent_stone.pos[1] - first_stone.pos[1], 0.45)
+        self.assertAlmostEqual(surface_height(model, data, *first_stone.pos[:2]), 0.46)
+        self.assertAlmostEqual(surface_height(model, data, *second_stone.pos[:2]), 0.48)
+        self.assertAlmostEqual(surface_height(model, data, *highest_stone.pos[:2]), 0.54)
+        self.assertNotEqual(first_stone.pos[1], second_stone.pos[1])
+        gap = (first_stone.pos[:2] + second_stone.pos[:2]) / 2
+        self.assertAlmostEqual(surface_height(model, data, *gap), 0.0)
+
+        sparse_names = [f"sparse_stone_{row}_1" for row in range(1, 9)]
+        actual = {model.geom(i).name for i in range(model.ngeom) if model.geom(i).name.startswith("sparse_stone_")}
+        self.assertEqual(actual, set(sparse_names))
+        centers = np.array([model.geom(name).pos[:2] for name in sparse_names])
+        np.testing.assert_allclose(centers[:, 1], 6.0)
+        np.testing.assert_allclose(np.diff(centers[:, 0]), 0.50)
+        self.assertAlmostEqual(surface_height(model, data, *centers[3]), 0.54)
+        gap = (centers[0] + centers[1]) / 2
+        self.assertAlmostEqual(surface_height(model, data, *gap), 0.0)
+        self.assertAlmostEqual(surface_height(model, data, start + stone_ramp / 2, 6.), 0.23)
+        sparse_exit = centers[-1, 0] + model.geom(sparse_names[-1]).size[0] + 0.06 + deck
+        self.assertAlmostEqual(surface_height(model, data, sparse_exit + stone_ramp / 2, 6.), 0.23)
+
+    def test_new_terrain_can_be_loaded_standalone_and_seen_by_depth_camera(self):
+        policy = DepthPolicy(POLICY_PATH, self.observation_library)
+        for terrain, geom in (("threshold", "threshold"), ("ditch", "ditch_entry_deck"),
+                              ("stones", "stone_3_2"), ("sparse-stones", "sparse_stone_3_1")):
+            with self.subTest(terrain=terrain):
+                model = load_model(DEFAULT_XML, terrain, 0.10)
+                robot = MujocoRobot(model, policy, DEFAULT_BASE_HEIGHT)
+                obstacle = model.geom(geom)
+                self.assertLess(abs(obstacle.pos[1]), 0.10)
+                self.assertNotEqual(obstacle.contype.item(), 0)
+                config = dict(policy.config["camera"], position_base=[0., 0., 0.],
+                              quaternion_wxyz=[0., 1., 0., 0.])
+                robot.data.qpos[:2] = obstacle.pos[:2]
+                mujoco.mj_forward(model, robot.data)
+                camera = MujocoDepth(model, robot.data, robot.base_id, config)
+                camera.update()
+                hit = camera.geom_ids.reshape(camera.shape) == obstacle.id
+                self.assertTrue(np.any(hit & (camera.latest_frame() > 0)))
 
     def test_gamepad_events_drive_the_deployment_controller(self):
         policy = DepthPolicy(POLICY_PATH, self.observation_library)
