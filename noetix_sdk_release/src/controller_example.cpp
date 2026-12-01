@@ -138,7 +138,11 @@ namespace
     std::cout << "Depth model: " << model.string() << std::endl;
     try
     {
+#ifdef N2_DEPTH_CAPTURE_SERVER
+      return std::make_unique<RealSenseDepth>(runner.policy().camera(), fps, &runner.policy().captureMetadata());
+#else
       return std::make_unique<RealSenseDepth>(runner.policy().camera(), fps);
+#endif
     }
     catch (const std::exception& error)
     {

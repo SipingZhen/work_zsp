@@ -1,4 +1,7 @@
 #include "realsense_depth.h"
+#ifdef N2_DEPTH_CAPTURE_SERVER
+#include "live_capture.h"
+#endif
 
 #include <librealsense2/rsutil.h>
 
@@ -11,7 +14,8 @@
 namespace n2_depth
 {
 
-  RealSenseDepth::RealSenseDepth(const CameraIntrinsics& intrinsics, int fps)
+  RealSenseDepth::RealSenseDepth(const CameraIntrinsics& intrinsics, int fps,
+                                 [[maybe_unused]] const CaptureMetadata* capture)
   {
     const auto devices = context_.query_devices();
     if (devices.size() == 0)
@@ -76,6 +80,19 @@ namespace n2_depth
         throw std::runtime_error("RealSense intrinsics do not cover the policy camera");
       }
       std::cout << "RealSense depth camera: USB 3, serial " << serial << '\n';
+#ifdef N2_DEPTH_CAPTURE_SERVER
+      if (capture)
+      {
+        try
+        {
+          recorder_ = std::make_unique<LiveCapture>(serial, fps, intrinsics, *capture);
+        }
+        catch (const std::exception& error)
+        {
+          std::cerr << "Depth capture service unavailable: " << error.what() << '\n';
+        }
+      }
+#endif
       thread_ = std::thread(&RealSenseDepth::capture, this);
     }
     catch (...)
@@ -115,6 +132,10 @@ namespace n2_depth
         {
           continue;
         }
+#ifdef N2_DEPTH_CAPTURE_SERVER
+        const bool requested = capturePending();
+        const auto received = requested ? Clock::now() : Clock::time_point{};
+#endif
         const auto* raw = static_cast<const uint16_t*>(depth.get_data());
         const std::size_t stride = depth.get_stride_in_bytes() / sizeof(uint16_t);
         const float units = depth.get_units();
@@ -127,10 +148,16 @@ namespace n2_depth
             image[i] = raw[y * stride + x] * units;
           }
         }
-        std::lock_guard lock(mutex_);
-        latest_ = image;
-        timestamp_ = Clock::now();
-        ++frames_received_;
+        {
+          std::lock_guard lock(mutex_);
+          latest_ = image;
+          timestamp_ = Clock::now();
+          ++frames_received_;
+        }
+#ifdef N2_DEPTH_CAPTURE_SERVER
+        if (requested)
+          recorder_->frame(depth, image, received);
+#endif
       }
     }
     catch (const std::exception& error)
@@ -152,5 +179,18 @@ namespace n2_depth
     }
     return latest_;
   }
+
+#ifdef N2_DEPTH_CAPTURE_SERVER
+  bool RealSenseDepth::capturePending() const
+  {
+    return recorder_ && recorder_->pending();
+  }
+
+  void RealSenseDepth::recordJoints(const Observation& observation, Clock::time_point time, bool enabled)
+  {
+    if (recorder_)
+      recorder_->sample(observation, time, enabled);
+  }
+#endif
 
 } // namespace n2_depth

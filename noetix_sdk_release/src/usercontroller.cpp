@@ -254,6 +254,15 @@ namespace n2_depth
 
   const JointTargets* UserController::process(const RobotSample& sample, Clock::time_point now)
   {
+#ifdef N2_DEPTH_CAPTURE_SERVER
+    if (camera_ && camera_->capturePending())
+    {
+      const bool valid = sample.connected && now - sample.time <= status_timeout &&
+          std::none_of(sample.disconnected_encoders.begin(), sample.disconnected_encoders.end(),
+                       [](bool disconnected) { return disconnected; });
+      camera_->recordJoints(sample.observation, sample.time, valid);
+    }
+#endif
     input_block_ = InputBlock::none;
     if (!sample.connected || now - sample.time > status_timeout)
     {

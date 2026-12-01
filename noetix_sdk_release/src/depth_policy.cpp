@@ -114,6 +114,9 @@ namespace n2_depth
         throw std::runtime_error("Missing model joint: " + name);
       }
       observation_config_.sdk_index[model_joint - names.begin()] = sdk;
+#ifdef N2_DEPTH_CAPTURE_SERVER
+      capture_metadata_.joint_names[sdk] = name;
+#endif
     }
     observation_config_.default_positions = number_array<joint_count>(config.at("default_joint_pos"));
     observation_config_.default_velocities = number_array<joint_count>(config.at("default_joint_vel"));
@@ -142,6 +145,13 @@ namespace n2_depth
     const auto& camera = config.at("camera");
     const auto& matrix = camera.at("intrinsic_matrix");
     camera_ = {matrix.at(0).at(0), matrix.at(1).at(1), matrix.at(0).at(2), matrix.at(1).at(2)};
+#ifdef N2_DEPTH_CAPTURE_SERVER
+    if (camera.contains("position_base") && camera.contains("quaternion_wxyz"))
+    {
+      capture_metadata_.mount = CameraMount{camera.at("position_base").get<std::array<double, 3>>(),
+                                           camera.at("quaternion_wxyz").get<std::array<double, 4>>()};
+    }
+#endif
     if (camera.at("width") != depth_width || camera.at("height") != depth_height ||
         !allFinite(std::array<double, 4>{camera_.fx, camera_.fy, camera_.cx, camera_.cy}) ||
         camera_.fx <= 0 || camera_.fy <= 0)

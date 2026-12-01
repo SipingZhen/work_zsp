@@ -1,6 +1,9 @@
 #pragma once
 
 #include "policy_observation.h"
+#ifdef N2_DEPTH_CAPTURE_SERVER
+#include "capture_metadata.h"
+#endif
 
 #include <onnxruntime_cxx_api.h>
 
@@ -47,6 +50,9 @@ namespace n2_depth
     {
       return camera_;
     }
+#ifdef N2_DEPTH_CAPTURE_SERVER
+    const CaptureMetadata& captureMetadata() const { return capture_metadata_; }
+#endif
     std::array<float, 3> command(double forward, double yaw) const;
     int decimation() const
     {
@@ -60,6 +66,9 @@ namespace n2_depth
     Joints action_scale_{};
     Joints stand_positions_{}, stiffness_{}, damping_{}, last_action_{};
     CameraIntrinsics camera_{};
+#ifdef N2_DEPTH_CAPTURE_SERVER
+    CaptureMetadata capture_metadata_{};
+#endif
     int decimation_{};
     bool first_step_ = true;
     std::array<float, history_steps * proprio_size> proprio_{};

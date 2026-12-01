@@ -43,6 +43,7 @@ target_include_directories(n2_depth_deploy PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/
 target_include_directories(n2_depth_deploy SYSTEM PRIVATE ${ONNXRUNTIME_INCLUDE_DIR} ${NLOHMANN_JSON_INCLUDE_DIR})
 target_link_libraries(n2_depth_deploy PRIVATE
     "${ONNXRUNTIME_LIBRARY}" realsense2::realsense2 Eigen3::Eigen Threads::Threads)
+include("${n2_project_root}/depth_capture_task/capture_server.cmake" OPTIONAL)
 
 if(N2_HIM_X86)
     find_package(Python3 REQUIRED COMPONENTS Interpreter Development)
