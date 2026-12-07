@@ -5,7 +5,7 @@ NonZeroAngle: 50
 TorCmdValue: 2
 InerpolateTime: 10
 TorExecTime: 10
-net_card: eth0
+net_card: enp43s0
 remote_port: /dev/input/js0
 remote_baudrate: 115200
 loop_frequency: 500
